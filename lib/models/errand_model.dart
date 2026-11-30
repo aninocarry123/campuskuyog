@@ -1,0 +1,167 @@
+import '../utils/app_constants.dart';
+
+class ErrandModel {
+  final String id;
+  final String number; // e.g. E1001
+  final String requesterId;
+  final String? runnerId;
+  final String category;
+  final String title;
+  final String details;
+  final String pickup;
+  final String dropoff;
+  final String instructions;
+
+  /// Estimated item cost / budget.
+  final int itemCost;
+
+  /// Maximum the runner may spend (approved spending limit).
+  final int spendLimit;
+
+  /// Runner reward (kept as `serviceFee` for compatibility).
+  final int serviceFee;
+  final bool receiptRequired;
+  final bool hasReceipt;
+
+  /// Actual purchase cost recorded by the runner.
+  final int? actualCost;
+  final String urgency;
+  final int timeLimitMinutes;
+  final int? deadlineAt;
+  final String status;
+  final String handoffPin;
+  final bool archived;
+  final int createdAt;
+  final int? acceptedAt;
+  final int? startedAt;
+  final int? deliveredAt;
+  final int? completedAt;
+  final String disputeReason;
+  final String cancelReason;
+
+  const ErrandModel({
+    required this.id,
+    required this.number,
+    required this.requesterId,
+    this.runnerId,
+    required this.category,
+    this.title = '',
+    required this.details,
+    this.pickup = '',
+    this.dropoff = '',
+    this.instructions = '',
+    required this.itemCost,
+    int? spendLimit,
+    required this.serviceFee,
+    this.receiptRequired = false,
+    this.hasReceipt = false,
+    this.actualCost,
+    required this.urgency,
+    required this.timeLimitMinutes,
+    this.deadlineAt,
+    this.status = 'posted',
+    this.handoffPin = '',
+    this.archived = false,
+    required this.createdAt,
+    this.acceptedAt,
+    this.startedAt,
+    this.deliveredAt,
+    this.completedAt,
+    this.disputeReason = '',
+    this.cancelReason = '',
+  }) : spendLimit = spendLimit ?? itemCost;
+
+  /// Display title (older errands only had details).
+  String get displayTitle {
+    if (title.trim().isNotEmpty) return title.trim();
+    final line = details.trim().split('\n').first;
+    if (line.isEmpty) return category;
+    return line.length > 48 ? '${line.substring(0, 48)}…' : line;
+  }
+
+  int get deadline => deadlineAt ?? createdAt + timeLimitMinutes * 60000;
+
+  bool get involvesPurchase => spendLimit > 0 || itemCost > 0;
+
+  bool get isOpen =>
+      status == AppConstants.statusPosted && runnerId == null && !archived;
+
+  bool get isRunning => AppConstants.runningStatuses.contains(status);
+
+  bool get isCompleted => AppConstants.completedStatuses.contains(status);
+
+  /// The runner may confirm hand-off once the receipt step is satisfied.
+  bool get readyForHandoff =>
+      status == AppConstants.statusAwaiting ||
+      (!receiptRequired &&
+          (status == AppConstants.statusAccepted ||
+              status == AppConstants.statusInProgress));
+
+  bool involves(String uid) => requesterId == uid || runnerId == uid;
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'number': number,
+    'requesterId': requesterId,
+    'runnerId': runnerId,
+    'category': category,
+    'title': title,
+    'details': details,
+    'pickup': pickup,
+    'dropoff': dropoff,
+    'instructions': instructions,
+    'itemCost': itemCost,
+    'spendLimit': spendLimit,
+    'serviceFee': serviceFee,
+    'receiptRequired': receiptRequired,
+    'hasReceipt': hasReceipt,
+    'actualCost': actualCost,
+    'urgency': urgency,
+    'timeLimitMinutes': timeLimitMinutes,
+    'deadlineAt': deadlineAt,
+    'status': status,
+    'handoffPin': handoffPin,
+    'archived': archived,
+    'createdAt': createdAt,
+    'acceptedAt': acceptedAt,
+    'startedAt': startedAt,
+    'deliveredAt': deliveredAt,
+    'completedAt': completedAt,
+    'disputeReason': disputeReason,
+    'cancelReason': cancelReason,
+  };
+
+  static int? _int(dynamic v) => v == null ? null : (v as num).toInt();
+
+  factory ErrandModel.fromMap(Map<String, dynamic> map) => ErrandModel(
+    id: map['id'] ?? '',
+    number: map['number'] ?? '',
+    requesterId: map['requesterId'] ?? '',
+    runnerId: map['runnerId'],
+    category: map['category'] ?? '',
+    title: map['title'] ?? '',
+    details: map['details'] ?? '',
+    pickup: map['pickup'] ?? '',
+    dropoff: map['dropoff'] ?? '',
+    instructions: map['instructions'] ?? '',
+    itemCost: (map['itemCost'] ?? 0).toInt(),
+    spendLimit: _int(map['spendLimit']),
+    serviceFee: (map['serviceFee'] ?? 0).toInt(),
+    receiptRequired: map['receiptRequired'] ?? false,
+    hasReceipt: map['hasReceipt'] ?? false,
+    actualCost: _int(map['actualCost']),
+    urgency: map['urgency'] ?? 'can_wait',
+    timeLimitMinutes: (map['timeLimitMinutes'] ?? 15).toInt(),
+    deadlineAt: _int(map['deadlineAt']),
+    status: map['status'] ?? 'posted',
+    handoffPin: map['handoffPin'] ?? '',
+    archived: map['archived'] ?? false,
+    createdAt: (map['createdAt'] ?? 0).toInt(),
+    acceptedAt: _int(map['acceptedAt']),
+    startedAt: _int(map['startedAt']),
+    deliveredAt: _int(map['deliveredAt']),
+    completedAt: _int(map['completedAt']),
+    disputeReason: map['disputeReason'] ?? '',
+    cancelReason: map['cancelReason'] ?? '',
+  );
+}

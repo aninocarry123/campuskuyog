@@ -1,0 +1,127 @@
+class AppConstants {
+  static const String appName = 'CampusKuyog';
+  static const String tagline = 'Campus errands, done by peers.';
+
+  // Stored category values (kept for compatibility with existing data).
+  static const String catFood = 'Canteen / Food order';
+  static const String catPrint = 'Printing / Photocopy';
+  static const String catFetch = 'Fetching';
+  static const String catDocs = 'Document drop-off';
+  static const List<String> categories = [catFood, catPrint, catFetch, catDocs];
+
+  /// Categories offered when posting a new errand.
+  static const List<String> postCategories = [catFood, catPrint, catDocs];
+
+  static const String urgencyWait = 'can_wait';
+  static const String urgencyNow = 'needed_now';
+  static const String urgencyVery = 'very_urgent';
+
+  // Suggested runner reward: base P10, +P5 needed now, +P10 very urgent
+  static const int baseFee = 10;
+  static const int feeNeededNow = 5;
+  static const int feeVeryUrgent = 10;
+  static const int maxReward = 500;
+
+  static const List<int> timeLimits = [15, 30, 60, 120];
+
+  // Errand lifecycle
+  static const String statusPosted = 'posted'; // shown as "Pending"
+  static const String statusAccepted = 'accepted';
+  static const String statusInProgress = 'in_progress';
+  static const String statusAwaiting = 'awaiting_delivery';
+  static const String statusHandedOff = 'handed_off'; // shown as "Completed"
+  static const String statusPaid = 'paid';
+  static const String statusHoursPending = 'hours_pending';
+  static const String statusApproved = 'approved';
+  static const String statusRejected = 'rejected';
+  static const String statusFulfilled = 'fulfilled';
+  static const String statusCancelled = 'cancelled';
+  static const String statusDisputed = 'disputed';
+  static const List<String> allStatuses = [
+    statusPosted,
+    statusAccepted,
+    statusInProgress,
+    statusAwaiting,
+    statusHandedOff,
+    statusPaid,
+    statusHoursPending,
+    statusApproved,
+    statusRejected,
+    statusFulfilled,
+    statusCancelled,
+    statusDisputed,
+  ];
+  static const Set<String> finishedStatuses = {
+    statusApproved,
+    statusRejected,
+    statusFulfilled,
+    statusCancelled,
+  };
+
+  /// Runner is on the job (before hand-off is confirmed).
+  static const Set<String> runningStatuses = {
+    statusAccepted,
+    statusInProgress,
+    statusAwaiting,
+  };
+
+  /// Hand-off confirmed (completed), including payment / hours steps.
+  static const Set<String> completedStatuses = {
+    statusHandedOff,
+    statusPaid,
+    statusHoursPending,
+    statusApproved,
+    statusRejected,
+    statusFulfilled,
+  };
+
+  static const String payCash = 'cash';
+  static const String payPoints = 'points';
+
+  static const int pointsPerHour = 100; // 100 points = 1 service hour
+  static const int startingPoints = 500;
+
+  // Max live (non-archived) errand records shown in the Data tab.
+  static const int errandCapacity = 10;
+
+  static const List<String> offices = ['USG', 'OSA'];
+
+  // Student verification
+  static const String verifyUnsubmitted = 'unsubmitted';
+  static const String verifyPending = 'pending';
+  static const String validationApproved = 'approved'; // = Verified
+  static const String verifyRejected = 'rejected';
+
+  static const List<String> yearLevels = [
+    '1st Year',
+    '2nd Year',
+    '3rd Year',
+    '4th Year',
+    '5th Year',
+  ];
+
+  /// Hand-off QR / PIN validity.
+  static const Duration pinValidity = Duration(minutes: 10);
+
+  /// Default break length when a runner switches availability off.
+  static const Duration breakLength = Duration(minutes: 15);
+
+  /// Web push key: Firebase console > Project settings > Cloud Messaging >
+  /// Web Push certificates > Generate key pair. Empty = no push on web
+  /// (Android/iOS are unaffected; the in-app inbox always works).
+  static const String webPushVapidKey = '';
+
+  /// QR payload prefix: `ck:errandId:pin`
+  static const String qrPrefix = 'ck';
+
+  /// Legacy accounts log in with their Student ID; Firebase Auth needs an
+  /// email, so those accounts use a synthetic address.
+  static String studentEmail(String studentId) =>
+      '${studentId.trim()}@campuskuyog.app';
+
+  static int feeForUrgency(String urgency) {
+    if (urgency == urgencyVery) return baseFee + feeVeryUrgent;
+    if (urgency == urgencyNow) return baseFee + feeNeededNow;
+    return baseFee;
+  }
+}

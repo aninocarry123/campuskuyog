@@ -1,0 +1,221 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+
+import '../services/firestore_service.dart';
+import '../services/image_service.dart';
+import '../utils/app_colors.dart';
+import '../utils/ui.dart';
+import 'common.dart';
+
+/// Decoded photos, so rebuilds don't re-decode base64 every frame.
+final Map<String, (String, Uint8List)> _decoded = {};
+
+Uint8List _bytes(String uid, String b64) {
+  final hit = _decoded[uid];
+  if (hit != null && hit.$1 == b64) return hit.$2;
+  final bytes = base64Decode(b64);
+  _decoded[uid] = (b64, bytes);
+  return bytes;
+}
+
+/// Circle showing the student's uploaded profile photo, or their initials
+/// when they have not uploaded one yet.
+class StudentAvatar extends StatelessWidget {
+  final String uid;
+  final String name;
+  final double size;
+  const StudentAvatar({
+    super.key,
+    required this.uid,
+    required this.name,
+    this.size = 56,
+  });
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<String?>(
+    stream: FirestoreService.instance.watchAvatar(uid),
+    builder: (context, snap) {
+      final b64 = snap.data;
+      if (b64 == null || b64.isEmpty) return InitialsAvatar(name, size: size);
+      return ClipOval(
+        child: Image.memory(
+          _bytes(uid, b64),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => InitialsAvatar(name, size: size),
+        ),
+      );
+    },
+  );
+}
+
+/// Large avatar with a camera badge that opens the upload flow.
+class EditableAvatar extends StatelessWidget {
+  final String uid;
+  final String name;
+  final double size;
+  const EditableAvatar({
+    super.key,
+    required this.uid,
+    required this.name,
+    this.size = 88,
+  });
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: 'Change profile photo',
+    child: GestureDetector(
+      onTap: () => showAvatarOptions(context, uid: uid, name: name),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          StudentAvatar(uid: uid, name: name, size: size),
+          Positioned(
+            right: -2,
+            bottom: -2,
+            child: Container(
+              width: size * 0.36,
+              height: size * 0.36,
+              decoration: BoxDecoration(
+                color: AppColors.accent,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 3),
+              ),
+              child: Icon(
+                Icons.photo_camera_rounded,
+                size: size * 0.18,
+                color: AppColors.primaryDark,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Upload / take / remove profile photo.
+Future<void> showAvatarOptions(
+  BuildContext context, {
+  required String uid,
+  required String name,
+}) async {
+  final hasPhoto =
+      (await FirestoreService.instance.watchAvatar(uid).first)?.isNotEmpty ??
+      false;
+  if (!context.mounted) return;
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    builder: (c) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Profile photo',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+            ),
+            ListTile(
+              leading: const IconBadge(Icons.upload_rounded, size: 40),
+              title: const Text(
+                'Upload a photo',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text('Choose an image from your device'),
+              onTap: () => Navigator.pop(c, 'upload'),
+            ),
+            if (!kIsWeb)
+              ListTile(
+                leading: const IconBadge(Icons.photo_camera_outlined, size: 40),
+                title: const Text(
+                  'Take a photo',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                onTap: () => Navigator.pop(c, 'camera'),
+              ),
+            if (hasPhoto)
+              ListTile(
+                leading: const IconBadge(
+                  Icons.delete_outline_rounded,
+                  size: 40,
+                  color: AppColors.danger,
+                ),
+                title: const Text(
+                  'Remove photo',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.danger,
+                  ),
+                ),
+                onTap: () => Navigator.pop(c, 'remove'),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (choice == null || !context.mounted) return;
+
+  if (choice == 'remove') {
+    final ok = await confirmDialog(
+      context,
+      title: 'Remove profile photo?',
+      message: 'Your initials will be shown instead.',
+      confirm: 'Remove',
+      danger: true,
+    );
+    if (!ok) return;
+    try {
+      await FirestoreService.instance.removeAvatar(uid);
+      if (context.mounted) showMsg(context, 'Profile photo removed.');
+    } catch (e) {
+      if (context.mounted) showMsg(context, errText(e));
+    }
+    return;
+  }
+
+  String? img;
+  try {
+    img = await ImageService.instance.pickAvatar(camera: choice == 'camera');
+  } catch (e) {
+    if (context.mounted) showMsg(context, errText(e));
+    return;
+  }
+  if (img == null || !context.mounted) return;
+
+  // Preview exactly how it will look before saving.
+  final preview = img;
+  final save = await confirmDialog(
+    context,
+    title: 'Use this photo?',
+    message: 'This is how your profile photo will look.',
+    confirm: 'Save photo',
+    body: Center(
+      child: ClipOval(
+        child: Image.memory(
+          base64Decode(preview),
+          width: 140,
+          height: 140,
+          fit: BoxFit.cover,
+        ),
+      ),
+    ),
+  );
+  if (!save || !context.mounted) return;
+  try {
+    await FirestoreService.instance.setAvatar(uid, preview);
+    if (context.mounted) showMsg(context, 'Profile photo updated.');
+  } catch (e) {
+    if (context.mounted) showMsg(context, errText(e));
+  }
+}

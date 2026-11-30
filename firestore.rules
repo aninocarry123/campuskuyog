@@ -1,0 +1,409 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+    function studentDoc(uid) {
+      return get(/databases/$(database)/documents/students/$(uid)).data;
+    }
+    // Only verified, non-suspended students may post or accept errands.
+    // Older accounts without these fields count as verified.
+    function verified() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/students/$(request.auth.uid))
+        && studentDoc(request.auth.uid).get('validationStatus', 'approved') == 'approved'
+        && studentDoc(request.auth.uid).get('suspended', false) != true;
+    }
+    function errandDoc(id) {
+      return get(/databases/$(database)/documents/errands/$(id)).data;
+    }
+    function pinDoc(id) {
+      return get(/databases/$(database)/documents/errands/$(id)/private/pin).data;
+    }
+    function attemptDoc(id, n) {
+      return get(/databases/$(database)/documents/errands/$(id)/attempts/$(string(n))).data;
+    }
+    function running() { return ['accepted', 'in_progress', 'awaiting_delivery']; }
+    function completed() {
+      return ['handed_off', 'paid', 'hours_pending', 'approved', 'rejected', 'fulfilled'];
+    }
+
+    // Admin accounts: created once with a single-use code (adminCodes).
+    match /admins/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn() && request.auth.uid == uid
+        && getAfter(/databases/$(database)/documents/adminCodes/$(request.resource.data.code)).data.usedBy == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Seed codes in the console: doc id KUYOG-XXXX, field used = false.
+    match /adminCodes/{code} {
+      allow get: if signedIn();
+      allow update: if signedIn()
+        && resource.data.used == false
+        && request.resource.data.used == true
+        && request.resource.data.usedBy == request.auth.uid
+        && changed().hasOnly(['used', 'usedBy']);
+      allow list, create, delete: if false;
+    }
+
+    // Student ID reservation (uid only, no personal data). Prevents the same
+    // Student ID from being registered twice.
+    match /studentIds/{sid} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid']);
+      allow update, delete: if isAdmin();
+    }
+
+    match /students/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      // Students can never self-verify, self-unsuspend or grant points.
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.points == 500
+        && request.resource.data.serviceHours == 0
+        && request.resource.data.validationStatus in ['unsubmitted', 'pending']
+        && request.resource.data.get('suspended', false) == false;
+      allow update: if isAdmin() || (signedIn() && request.auth.uid == uid
+        && changed().hasOnly(['points', 'fullName', 'email', 'program', 'yearLevel',
+                              'phone', 'shareDetails', 'deletionRequested',
+                              'permissionRequested', 'available', 'breakUntil',
+                              'notifPrefs', 'validationStatus'])
+        && request.resource.data.points <= resource.data.points
+        && request.resource.data.points >= 0
+        && (!('validationStatus' in changed())
+            || (resource.data.validationStatus in ['unsubmitted', 'rejected']
+                && request.resource.data.validationStatus == 'pending')));
+      allow delete: if isAdmin();
+    }
+
+    // Profile photos (compressed base64). Kept out of the student doc so
+    // lists don't download every picture. Visible to the owner and admins.
+    match /avatars/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['image', 'updatedAt'])
+        && request.resource.data.image is string
+        && request.resource.data.image.size() < 280000
+        && request.resource.data.updatedAt is int;
+      allow delete: if signedIn() && (request.auth.uid == uid || isAdmin());
+    }
+
+    // Student ID photos for verification. Deleted after the admin decides.
+    match /verifications/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.image is string
+        && request.resource.data.image.size() < 1000000;
+      allow delete: if isAdmin() || (signedIn() && request.auth.uid == uid);
+    }
+
+    match /errands/{id} {
+      allow read: if signedIn();
+      allow create: if verified()
+        && request.resource.data.requesterId == request.auth.uid
+        && request.resource.data.status == 'posted'
+        && request.resource.data.runnerId == null
+        && request.resource.data.itemCost is int
+        && request.resource.data.itemCost >= 0
+        && request.resource.data.serviceFee is int
+        && request.resource.data.serviceFee >= 10
+        && request.resource.data.serviceFee <= 500
+        && request.resource.data.get('spendLimit', request.resource.data.itemCost)
+             >= request.resource.data.itemCost;
+
+      allow update: if isAdmin()
+        // runner accepts an open errand (first one wins; runnerId must be null)
+        || (verified()
+            && resource.data.status == 'posted' && resource.data.runnerId == null
+            && resource.data.requesterId != request.auth.uid
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.runnerId == request.auth.uid
+            && changed().hasOnly(['status', 'runnerId', 'acceptedAt']))
+        // runner starts the errand
+        || (signedIn()
+            && resource.data.runnerId == request.auth.uid
+            && resource.data.status == 'accepted'
+            && request.resource.data.status == 'in_progress'
+            && changed().hasOnly(['status', 'startedAt']))
+        // runner flags that the receipt photo was uploaded
+        || (signedIn()
+            && resource.data.runnerId == request.auth.uid
+            && resource.data.status in ['accepted', 'in_progress']
+            && request.resource.data.hasReceipt == true
+            && changed().hasOnly(['hasReceipt'])
+            && exists(/databases/$(database)/documents/errands/$(id)/receipt/main))
+        // runner records actual cost (never above the approved limit)
+        || (signedIn()
+            && resource.data.runnerId == request.auth.uid
+            && resource.data.status in ['accepted', 'in_progress']
+            && request.resource.data.status == 'awaiting_delivery'
+            && changed().hasOnly(['status', 'actualCost', 'deliveredAt'])
+            && request.resource.data.actualCost is int
+            && request.resource.data.actualCost >= 0
+            && request.resource.data.actualCost
+                 <= resource.data.get('spendLimit', resource.data.itemCost)
+            && (resource.data.get('receiptRequired', false) == false
+                || resource.data.get('hasReceipt', false) == true))
+        // runner confirms hand-off: the guess must already be recorded as one
+        // of at most 5 immutable attempts (brute-force limit), and match the
+        // private, unexpired PIN. Once handed_off the status no longer
+        // matches, so codes are single-use.
+        || (signedIn()
+            && resource.data.runnerId == request.auth.uid
+            && (resource.data.status == 'awaiting_delivery'
+                || (resource.data.get('receiptRequired', false) == false
+                    && resource.data.status in ['accepted', 'in_progress']))
+            && request.resource.data.status == 'handed_off'
+            && changed().hasOnly(['status', 'pinAttempt', 'attemptNo', 'completedAt'])
+            && request.resource.data.attemptNo is int
+            && request.resource.data.attemptNo >= 1
+            && request.resource.data.attemptNo <= 5
+            && attemptDoc(id, request.resource.data.attemptNo).runnerId == request.auth.uid
+            && attemptDoc(id, request.resource.data.attemptNo).pin == request.resource.data.pinAttempt
+            && request.resource.data.pinAttempt == pinDoc(id).pin
+            && (!('expiresAt' in pinDoc(id)) || request.time < pinDoc(id).expiresAt))
+        // requester explicitly authorizes a higher spending limit
+        || (signedIn()
+            && resource.data.requesterId == request.auth.uid
+            && resource.data.status in running()
+            && changed().hasOnly(['spendLimit'])
+            && request.resource.data.spendLimit is int
+            && request.resource.data.spendLimit
+                 >= resource.data.get('spendLimit', resource.data.itemCost))
+        // requester pays
+        || (signedIn()
+            && resource.data.requesterId == request.auth.uid
+            && resource.data.status == 'handed_off'
+            && request.resource.data.status in ['paid', 'fulfilled']
+            && changed().hasOnly(['status']))
+        // runner submits service hours
+        || (signedIn()
+            && resource.data.runnerId == request.auth.uid
+            && resource.data.status == 'paid'
+            && request.resource.data.status == 'hours_pending'
+            && changed().hasOnly(['status']))
+        // requester cancels while still pending
+        || (signedIn()
+            && resource.data.requesterId == request.auth.uid
+            && resource.data.status == 'posted'
+            && request.resource.data.status == 'cancelled'
+            && changed().hasOnly(['status', 'cancelReason']))
+        // either party raises a dispute
+        || (signedIn()
+            && (resource.data.requesterId == request.auth.uid
+                || resource.data.runnerId == request.auth.uid)
+            && resource.data.status in ['accepted', 'in_progress', 'awaiting_delivery', 'handed_off']
+            && request.resource.data.status == 'disputed'
+            && changed().hasOnly(['status', 'disputeReason']));
+
+      allow delete: if isAdmin();
+
+      // Hand-off PIN. Readable only by the requester (and admins).
+      match /private/{doc} {
+        allow create: if signedIn()
+          && getAfter(/databases/$(database)/documents/errands/$(id)).data.requesterId == request.auth.uid;
+        allow read: if signedIn()
+          && (errandDoc(id).requesterId == request.auth.uid || isAdmin());
+        // requester refreshes a short-lived code
+        allow update: if isAdmin() || (signedIn()
+          && errandDoc(id).requesterId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['pin', 'expiresAt'])
+          && request.resource.data.pin is string
+          && request.resource.data.pin.size() == 6
+          && request.resource.data.expiresAt is timestamp
+          && request.resource.data.expiresAt < request.time + duration.value(15, 'm'));
+        allow delete: if isAdmin();
+      }
+
+      // PIN guesses: at most 5 per errand, immutable once written. The
+      // requester (who is present at hand-off) or an admin can reset them.
+      match /attempts/{n} {
+        allow read: if signedIn()
+          && (errandDoc(id).requesterId == request.auth.uid
+              || errandDoc(id).runnerId == request.auth.uid
+              || isAdmin());
+        allow create: if signedIn()
+          && n in ['1', '2', '3', '4', '5']
+          && errandDoc(id).runnerId == request.auth.uid
+          && errandDoc(id).status in running()
+          && request.resource.data.keys().hasOnly(['pin', 'runnerId', 'at'])
+          && request.resource.data.runnerId == request.auth.uid
+          && request.resource.data.pin is string
+          && request.resource.data.pin.size() == 6;
+        allow update: if false;
+        allow delete: if isAdmin()
+          || (signedIn() && errandDoc(id).requesterId == request.auth.uid);
+      }
+
+      // Receipt photo uploaded by the runner.
+      match /receipt/{doc} {
+        allow read: if signedIn()
+          && (errandDoc(id).requesterId == request.auth.uid
+              || errandDoc(id).runnerId == request.auth.uid
+              || isAdmin());
+        allow create, update: if signedIn()
+          && errandDoc(id).runnerId == request.auth.uid
+          && errandDoc(id).status in ['accepted', 'in_progress']
+          && request.resource.data.runnerId == request.auth.uid
+          && request.resource.data.image is string
+          && request.resource.data.image.size() < 1000000;
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /transactions/{id} {
+      allow get, list: if signedIn()
+        && (resource.data.requesterId == request.auth.uid
+            || resource.data.runnerId == request.auth.uid
+            || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.requesterId == request.auth.uid
+        && request.resource.data.errandId == id;
+      allow update, delete: if isAdmin();
+    }
+
+    // Errand numbers E1001, E1002, ... (can only count up by one).
+    match /counters/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.last == 1001;
+      allow update: if signedIn()
+        && request.resource.data.last == resource.data.last + 1;
+    }
+
+    // In-app notifications.
+    match /notifications/{nid} {
+      allow read: if signedIn() && resource.data.toUid == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.read == false
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.body is string
+        && request.resource.data.body.size() <= 500;
+      allow update: if signedIn() && resource.data.toUid == request.auth.uid
+        && changed().hasOnly(['read']);
+      allow delete: if signedIn() && resource.data.toUid == request.auth.uid;
+    }
+
+    // One chat per errand (doc id = errand id), requester <-> runner only.
+    match /chats/{cid} {
+      // Single reads are checked against the errand, so a participant can
+      // also check whether the chat exists yet. Inbox queries
+      // (participants array-contains uid) are checked against the chat.
+      allow get: if signedIn()
+        && (request.auth.uid in [errandDoc(cid).requesterId, errandDoc(cid).runnerId]
+            || isAdmin());
+      allow list: if signedIn()
+        && (request.auth.uid in resource.data.participants || isAdmin());
+      allow create: if signedIn()
+        && request.auth.uid in [errandDoc(cid).requesterId, errandDoc(cid).runnerId]
+        && request.resource.data.participants
+             == [errandDoc(cid).requesterId, errandDoc(cid).runnerId];
+      allow update: if signedIn()
+        && request.auth.uid in resource.data.participants
+        && changed().hasOnly(['lastMessage', 'lastSender', 'lastAt', 'readAt']);
+      allow delete: if isAdmin();
+
+      match /messages/{mid} {
+        allow read: if signedIn()
+          && (request.auth.uid in get(/databases/$(database)/documents/chats/$(cid)).data.participants
+              || isAdmin());
+        allow create: if signedIn()
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(cid)).data.participants
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 1000;
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+    }
+
+    // Ratings: one per rater per errand, only between the two participants,
+    // only after hand-off was confirmed.
+    match /ratings/{rid} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.raterId == request.auth.uid
+        && rid == request.resource.data.errandId + '_' + request.auth.uid
+        && request.resource.data.stars is int
+        && request.resource.data.stars >= 1
+        && request.resource.data.stars <= 5
+        && request.resource.data.feedback is string
+        && request.resource.data.feedback.size() <= 500
+        && errandDoc(request.resource.data.errandId).status in completed()
+        && ((errandDoc(request.resource.data.errandId).requesterId == request.auth.uid
+             && request.resource.data.rateeId == errandDoc(request.resource.data.errandId).runnerId)
+            || (errandDoc(request.resource.data.errandId).runnerId == request.auth.uid
+             && request.resource.data.rateeId == errandDoc(request.resource.data.errandId).requesterId));
+      allow update, delete: if isAdmin();
+    }
+
+    // Rating totals per user. Can only change in the same write as a new
+    // rating for that user, and only by exactly that rating's stars.
+    match /ratingStats/{uid} {
+      function rating() {
+        return getAfter(/databases/$(database)/documents/ratings/$(request.resource.data.lastRatingId)).data;
+      }
+      function isRunnerRating() { return rating().role == 'runner'; }
+      function newRating() {
+        return signedIn()
+          && request.resource.data.keys().hasOnly(['sum', 'count', 'runnerSum',
+               'runnerCount', 'requesterSum', 'requesterCount', 'lastRatingId'])
+          && !exists(/databases/$(database)/documents/ratings/$(request.resource.data.lastRatingId))
+          && rating().rateeId == uid
+          && rating().raterId == request.auth.uid;
+      }
+      allow read: if signedIn();
+      allow create: if newRating()
+        && request.resource.data.count == 1
+        && request.resource.data.sum == rating().stars
+        && request.resource.data.runnerCount == (isRunnerRating() ? 1 : 0)
+        && request.resource.data.runnerSum == (isRunnerRating() ? rating().stars : 0)
+        && request.resource.data.requesterCount == (isRunnerRating() ? 0 : 1)
+        && request.resource.data.requesterSum == (isRunnerRating() ? 0 : rating().stars);
+      allow update: if newRating()
+        && request.resource.data.count == resource.data.count + 1
+        && request.resource.data.sum == resource.data.sum + rating().stars
+        && request.resource.data.runnerCount
+             == resource.data.runnerCount + (isRunnerRating() ? 1 : 0)
+        && request.resource.data.runnerSum
+             == resource.data.runnerSum + (isRunnerRating() ? rating().stars : 0)
+        && request.resource.data.requesterCount
+             == resource.data.requesterCount + (isRunnerRating() ? 0 : 1)
+        && request.resource.data.requesterSum
+             == resource.data.requesterSum + (isRunnerRating() ? 0 : rating().stars);
+      allow delete: if isAdmin();
+    }
+
+    // Push-notification device tokens (read by Cloud Functions only).
+    match /students/{uid}/devices/{token} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token', 'platform', 'updatedAt'])
+        && request.resource.data.token == token;
+    }
+
+    // User reports and disputes. Only the reporter and admins can read.
+    match /reports/{rid} {
+      allow read: if signedIn()
+        && (resource.data.reporterId == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.reason is string
+        && request.resource.data.details is string
+        && request.resource.data.details.size() <= 2000;
+      allow update, delete: if isAdmin();
+    }
+  }
+}
