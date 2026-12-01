@@ -57,17 +57,19 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
     setState(() => _busy = true);
-    await _run(
-      context,
-      () => FirestoreService.instance.updateStudent(widget.student.uid, {
+    await _run(context, () async {
+      await FirestoreService.instance.updateStudent(widget.student.uid, {
         'fullName': _name.text.trim(),
         'email': _email.text.trim(),
         'program': _program.text.trim(),
         'yearLevel': _year ?? '',
         'phone': _phone.text.trim(),
-      }),
-      'Profile saved.',
-    );
+      });
+      await FirestoreService.instance.recordActivity(
+        widget.student.uid,
+        'profile_update',
+      );
+    }, 'Profile saved.');
     if (mounted) setState(() => _busy = false);
   }
 
@@ -152,22 +154,42 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 // --------------------------------------------------------- change password
 
 class ChangePasswordScreen extends StatefulWidget {
-  const ChangePasswordScreen({super.key});
+  /// 'student' or 'admin', for the account activity log.
+  final String role;
+  const ChangePasswordScreen({super.key, this.role = 'student'});
   @override
   State<ChangePasswordScreen> createState() => _ChangePasswordScreenState();
 }
 
 class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
   final _form = GlobalKey<FormState>();
+  final _current = TextEditingController();
   final _pass = TextEditingController();
   final _confirm = TextEditingController();
   bool _busy = false;
 
   @override
   void dispose() {
+    _current.dispose();
     _pass.dispose();
     _confirm.dispose();
     super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!_form.currentState!.validate()) return;
+    setState(() => _busy = true);
+    await _run(context, () async {
+      await AuthService.instance.changePassword(
+        currentPassword: _current.text,
+        newPassword: _pass.text,
+        role: widget.role,
+      );
+      _current.clear();
+      _pass.clear();
+      _confirm.clear();
+    }, 'Password updated. Use your new password next time you log in.');
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
@@ -186,12 +208,19 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
               child: Column(
                 children: [
                   CustomTextField(
+                    label: 'Current password',
+                    controller: _current,
+                    obscureText: true,
+                    prefixIcon: Icons.lock_clock_outlined,
+                    validator: (v) =>
+                        (v ?? '').isEmpty ? 'Enter your current password' : null,
+                  ),
+                  CustomTextField(
                     label: 'New password (8+ characters)',
                     controller: _pass,
                     obscureText: true,
                     prefixIcon: Icons.lock_outline_rounded,
-                    validator: (v) =>
-                        (v ?? '').length < 8 ? 'At least 8 characters' : null,
+                    validator: strongPassword,
                   ),
                   CustomTextField(
                     label: 'Confirm new password',
@@ -204,27 +233,307 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                   CustomButton(
                     label: 'Update password',
                     isLoading: _busy,
-                    onPressed: () async {
-                      if (!_form.currentState!.validate()) return;
-                      setState(() => _busy = true);
-                      await _run(context, () async {
-                        await AuthService.instance.updatePassword(_pass.text);
-                        _pass.clear();
-                        _confirm.clear();
-                      }, 'Password updated.');
-                      if (mounted) setState(() => _busy = false);
-                    },
+                    onPressed: _submit,
                   ),
                 ],
               ),
             ),
             InfoBox.text(
-              'For security, Firebase may ask you to log out and back in before '
-              'changing your password.',
+              'We ask for your current password so nobody can change it from '
+              'a phone you left unlocked. Forgot it? Log out and use '
+              '"Forgot password" on the login screen.',
+              icon: Icons.shield_outlined,
             ),
           ],
         ),
       ),
+    ),
+  );
+}
+
+// ------------------------------------------------------- security & privacy
+
+String activityLabel(String type) => switch (type) {
+  'sign_in' => 'Signed in',
+  'sign_out' => 'Signed out',
+  'password_change' => 'Password changed',
+  'profile_update' => 'Profile updated',
+  _ => type,
+};
+
+IconData activityIcon(String type) => switch (type) {
+  'sign_in' => Icons.login_rounded,
+  'sign_out' => Icons.logout_rounded,
+  'password_change' => Icons.key_rounded,
+  _ => Icons.edit_outlined,
+};
+
+/// Security responsibilities, the user's own recent account activity, and
+/// a way to report a suspected security incident.
+class SecurityPrivacyScreen extends StatelessWidget {
+  final String uid;
+  const SecurityPrivacyScreen({super.key, required this.uid});
+
+  static const _responsibilities = [
+    (Icons.password_rounded, 'Keep your password to yourself',
+        'USG/OSA will never ask for it. Use 8+ characters with letters and numbers, not reused from other sites.'),
+    (Icons.qr_code_2_rounded, 'Show your hand-off code only at drop-off',
+        'Your QR code / PIN confirms you received the item. Never send it in chat or before you have the item.'),
+    (Icons.devices_rounded, 'Log out on shared or borrowed phones',
+        'Logging out closes every screen and stops notifications on that device.'),
+    (Icons.chat_outlined, 'Keep deals inside CampusKuyog',
+        'Do not pay up front through outside apps or share personal details beyond the errand.'),
+    (Icons.flag_outlined, 'Report anything suspicious',
+        'Fake errands, scams or sign-ins you do not recognise. Reports go only to USG/OSA.'),
+  ];
+
+  static const _protection = [
+    'Only you and USG/OSA administrators can see your profile and Student ID.',
+    'Your name is shown to others only if you allow it in Privacy settings.',
+    'Your ID photo is deleted as soon as USG/OSA finishes verifying it.',
+    'Data is sent over encrypted connections and stored by Google Firebase.',
+    'You can ask for your data to be deleted in Privacy settings '
+        '(Data Privacy Act of 2012, RA 10173).',
+  ];
+
+  @override
+  Widget build(BuildContext context) => AppShell(
+    title: 'Security & privacy',
+    showBack: true,
+    body: ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+      children: [
+        const Heading(
+          tag: 'Account safety',
+          title: 'Keep your account safe',
+          subtitle: 'What you can do, and what CampusKuyog does for you.',
+        ),
+        const SectionLabel('Your responsibilities'),
+        CardBox(
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+          child: Column(
+            children: [
+              for (final r in _responsibilities)
+                ListTile(
+                  leading: Icon(r.$1, color: AppColors.primary),
+                  title: Text(
+                    r.$2,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(r.$3),
+                ),
+            ],
+          ),
+        ),
+        const SectionLabel('How your data is protected'),
+        CardBox(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final p in _protection)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.check_circle_rounded,
+                          size: 16,
+                          color: AppColors.success,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(p, style: const TextStyle(height: 1.4)),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SectionLabel('Recent account activity'),
+        StreamBuilder<List<Map<String, dynamic>>>(
+          stream: FirestoreService.instance.watchMyActivity(uid),
+          builder: (context, snap) {
+            if (snap.hasError) return ErrorState(snap.error!);
+            if (!snap.hasData) return const Loading();
+            final list = snap.data!.take(10).toList();
+            return CardBox(
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+              child: Column(
+                children: [
+                  if (list.isEmpty)
+                    const EmptyState(
+                      icon: Icons.history_rounded,
+                      title: 'No activity yet',
+                      message: 'Sign-ins and password changes appear here.',
+                    ),
+                  for (final a in list)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        activityIcon('${a['type']}'),
+                        color: AppColors.textMuted,
+                      ),
+                      title: Text(activityLabel('${a['type']}')),
+                      subtitle: Text(
+                        '${fmtDateTime(((a['at'] ?? 0) as num).toInt())} · '
+                        '${a['platform'] ?? ''}',
+                      ),
+                    ),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(14, 4, 14, 10),
+                    child: Text(
+                      'Don\'t recognise something? Change your password now, '
+                      'then report it below.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 8),
+        CustomButton(
+          label: 'Change password',
+          icon: Icons.lock_outline_rounded,
+          outlined: true,
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const ChangePasswordScreen()),
+          ),
+        ),
+        const SizedBox(height: 10),
+        CustomButton(
+          label: 'Report a security concern',
+          icon: Icons.report_gmailerrorred_rounded,
+          color: AppColors.danger,
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => SecurityReportScreen(uid: uid)),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Incident report: suspected account misuse, phishing, data exposure.
+/// Goes to the USG/OSA Reports & Disputes queue as a "security" report.
+class SecurityReportScreen extends StatefulWidget {
+  final String uid;
+  const SecurityReportScreen({super.key, required this.uid});
+  @override
+  State<SecurityReportScreen> createState() => _SecurityReportScreenState();
+}
+
+class _SecurityReportScreenState extends State<SecurityReportScreen> {
+  static const reasons = [
+    'Someone else used my account',
+    'A sign-in I do not recognise',
+    'Phishing or scam message',
+    'My personal data was exposed',
+    'A bug that shows other people\'s data',
+    'Other security concern',
+  ];
+  String? _reason;
+  final _details = TextEditingController();
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _details.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_reason == null) {
+      showMsg(context, 'Choose what happened.');
+      return;
+    }
+    if (_details.text.trim().length < 10) {
+      showMsg(context, 'Describe what happened (10+ characters).');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await SocialService.instance.submitReport(
+        reporterId: widget.uid,
+        reportedId: '',
+        type: AppConstants.reportTypeSecurity,
+        reason: _reason!,
+        details: _details.text,
+      );
+      if (!mounted) return;
+      showMsg(
+        context,
+        'Security report sent to USG/OSA. If your account may be '
+        'compromised, change your password now.',
+      );
+      Navigator.pop(context);
+    } catch (e) {
+      if (mounted) showMsg(context, errText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AppShell(
+    title: 'Report a security concern',
+    showBack: true,
+    body: ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+      children: [
+        const Heading(
+          tag: 'Security',
+          title: 'What happened?',
+          subtitle:
+              'Goes straight to USG/OSA administrators. Never include your '
+              'password.',
+        ),
+        CardBox(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            children: [
+              for (final r in reasons)
+                OptionTile(
+                  selected: _reason == r,
+                  title: r,
+                  onTap: () => setState(() => _reason = r),
+                ),
+            ],
+          ),
+        ),
+        CardBox(
+          padding: const EdgeInsets.all(18),
+          child: TextField(
+            controller: _details,
+            maxLines: 5,
+            maxLength: 2000,
+            decoration: const InputDecoration(
+              labelText: 'Details',
+              hintText: 'When did it happen, and what did you notice?',
+              alignLabelWithHint: true,
+            ),
+          ),
+        ),
+        CustomButton(
+          label: 'Send report',
+          icon: Icons.send_rounded,
+          color: AppColors.danger,
+          isLoading: _busy,
+          onPressed: _submit,
+        ),
+      ],
     ),
   );
 }
@@ -476,13 +785,22 @@ class MyReportsScreen extends StatelessWidget {
                     Row(
                       children: [
                         Pill(
-                          r.type == 'dispute' ? 'Dispute' : 'Report',
+                          switch (r.type) {
+                            'dispute' => 'Dispute',
+                            'errand' => 'Errand report',
+                            'security' => 'Security',
+                            _ => 'Report',
+                          },
                           AppColors.danger,
                         ),
                         const SizedBox(width: 8),
                         Pill(
-                          r.status,
-                          r.isOpen ? AppColors.warning : AppColors.success,
+                          r.isUnderReview
+                              ? 'Under review'
+                              : r.status[0].toUpperCase() + r.status.substring(1),
+                          r.needsAction
+                              ? AppColors.warning
+                              : AppColors.success,
                         ),
                         const Spacer(),
                         Text(

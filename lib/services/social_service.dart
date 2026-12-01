@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../models/errand_model.dart';
 import '../models/social_models.dart';
+import '../utils/app_constants.dart';
+import 'firestore_service.dart';
 
 /// Notifications, messaging, ratings, reports and verification records.
 ///
@@ -241,6 +243,63 @@ class SocialService {
     );
   }
 
+  /// Report id for an errand report: one per student per errand. The rules
+  /// only allow creating it, so a second report from the same student is
+  /// rejected by the server even if this client check is bypassed.
+  static String errandReportId(String errandId, String uid) =>
+      'errand_${errandId}_$uid';
+
+  Future<bool> hasReportedErrand(String errandId, String uid) async {
+    final mine = await _reports
+        .where('reporterId', isEqualTo: uid)
+        .where('errandId', isEqualTo: errandId)
+        .get();
+    return mine.docs.any(
+      (d) => d.data()['type'] == AppConstants.reportTypeErrand,
+    );
+  }
+
+  /// A student flags a suspicious / misleading errand for admin review.
+  Future<void> submitErrandReport({
+    required String reporterId,
+    required ErrandModel errand,
+    required String reason,
+    required String details,
+  }) async {
+    if (errand.requesterId == reporterId) {
+      throw StateError('You cannot report your own errand.');
+    }
+    if (!AppConstants.errandReportReasons.contains(reason)) {
+      throw StateError('Choose a reason.');
+    }
+    if (await hasReportedErrand(errand.id, reporterId)) {
+      throw StateError('You already reported this errand.');
+    }
+    final ref = _reports.doc(errandReportId(errand.id, reporterId));
+    try {
+      await ref.set(
+        ReportModel(
+          id: ref.id,
+          reporterId: reporterId,
+          reportedId: errand.requesterId,
+          errandId: errand.id,
+          type: AppConstants.reportTypeErrand,
+          reason: reason,
+          details: details.trim(),
+          createdAt: _now,
+        ).toMap(),
+      );
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        throw StateError(
+          'This report could not be sent. You may have reported this errand '
+          'already.',
+        );
+      }
+      rethrow;
+    }
+  }
+
   Stream<List<ReportModel>> watchMyReports(String uid) => _reports
       .where('reporterId', isEqualTo: uid)
       .snapshots()
@@ -258,12 +317,57 @@ class SocialService {
           ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
   );
 
-  Future<void> resolveReport(String id, String status, String resolution) =>
-      _reports.doc(id).update({
-        'status': status,
-        'resolution': resolution,
-        'resolvedAt': _now,
-      });
+  /// Admin closes a report (resolved or dismissed) and logs the decision.
+  Future<void> resolveReport(
+    String id,
+    String status,
+    String resolution, {
+    required String adminId,
+    String actionTaken = '',
+  }) {
+    final batch = _db.batch();
+    batch.update(_reports.doc(id), {
+      'status': status,
+      'resolution': resolution,
+      'resolvedAt': _now,
+      'reviewedBy': adminId,
+      if (actionTaken.isNotEmpty) 'actionTaken': actionTaken,
+    });
+    batch.set(
+      _db.collection('adminLogs').doc(),
+      FirestoreService.adminLog(
+        adminId: adminId,
+        action: status == AppConstants.reportDismissed
+            ? 'dismiss_report'
+            : 'resolve_report',
+        targetType: 'report',
+        targetId: id,
+        reason: resolution,
+        reportId: id,
+      ),
+    );
+    return batch.commit();
+  }
+
+  /// Admin picks a report up so other admins know it is being handled.
+  Future<void> markReportUnderReview(String id, {required String adminId}) {
+    final batch = _db.batch();
+    batch.update(_reports.doc(id), {
+      'status': AppConstants.reportUnderReview,
+      'reviewedBy': adminId,
+    });
+    batch.set(
+      _db.collection('adminLogs').doc(),
+      FirestoreService.adminLog(
+        adminId: adminId,
+        action: 'review_report',
+        targetType: 'report',
+        targetId: id,
+        reportId: id,
+      ),
+    );
+    return batch.commit();
+  }
 
   /// Pending ID submissions (admin only).
   Stream<List<Map<String, dynamic>>> watchVerifications() => _db

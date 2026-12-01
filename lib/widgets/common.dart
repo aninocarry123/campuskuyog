@@ -460,6 +460,7 @@ class KeyValueRow extends StatelessWidget {
     padding: const EdgeInsets.symmetric(vertical: 5),
     child: Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           label,
@@ -469,12 +470,17 @@ class KeyValueRow extends StatelessWidget {
             color: bold ? AppColors.text : AppColors.textMuted,
           ),
         ),
-        Text(
-          value,
-          style: TextStyle(
-            fontSize: bold ? 17 : 14,
-            fontWeight: bold ? FontWeight.w800 : FontWeight.w700,
-            color: valueColor ?? AppColors.text,
+        const SizedBox(width: 16),
+        // Long values (locations, names, notes) wrap instead of overflowing.
+        Flexible(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontSize: bold ? 17 : 14,
+              fontWeight: bold ? FontWeight.w800 : FontWeight.w700,
+              color: valueColor ?? AppColors.text,
+            ),
           ),
         ),
       ],

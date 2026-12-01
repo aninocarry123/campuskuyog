@@ -39,6 +39,13 @@ class ErrandModel {
   final String disputeReason;
   final String cancelReason;
 
+  /// Admin who approved / declined / removed the errand, and when.
+  final String? reviewedBy;
+  final int? reviewedAt;
+
+  /// Reason given when an admin declines or removes the errand.
+  final String reviewNote;
+
   const ErrandModel({
     required this.id,
     required this.number,
@@ -69,6 +76,9 @@ class ErrandModel {
     this.completedAt,
     this.disputeReason = '',
     this.cancelReason = '',
+    this.reviewedBy,
+    this.reviewedAt,
+    this.reviewNote = '',
   }) : spendLimit = spendLimit ?? itemCost;
 
   /// Display title (older errands only had details).
@@ -85,6 +95,9 @@ class ErrandModel {
 
   bool get isOpen =>
       status == AppConstants.statusPosted && runnerId == null && !archived;
+
+  /// Waiting for USG/OSA approval; not visible to runners yet.
+  bool get isPendingReview => status == AppConstants.statusPendingReview;
 
   bool get isRunning => AppConstants.runningStatuses.contains(status);
 
@@ -129,6 +142,8 @@ class ErrandModel {
     'completedAt': completedAt,
     'disputeReason': disputeReason,
     'cancelReason': cancelReason,
+    // Review fields are written only by the admin approve / decline /
+    // remove actions; the rules reject a new errand that carries them.
   };
 
   static int? _int(dynamic v) => v == null ? null : (v as num).toInt();
@@ -163,5 +178,8 @@ class ErrandModel {
     completedAt: _int(map['completedAt']),
     disputeReason: map['disputeReason'] ?? '',
     cancelReason: map['cancelReason'] ?? '',
+    reviewedBy: map['reviewedBy'],
+    reviewedAt: _int(map['reviewedAt']),
+    reviewNote: map['reviewNote'] ?? '',
   );
 }

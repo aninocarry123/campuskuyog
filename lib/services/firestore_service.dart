@@ -1,7 +1,8 @@
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/errand_model.dart';
@@ -79,6 +80,8 @@ class FirestoreService {
         urgency: urgency,
         timeLimitMinutes: timeLimitMinutes,
         deadlineAt: deadlineAt ?? now + timeLimitMinutes * 60000,
+        // Every request is reviewed by USG/OSA before runners can see it.
+        status: AppConstants.statusPendingReview,
         createdAt: now,
       );
       tx.set(errandRef, errand.toMap());
@@ -252,7 +255,7 @@ class FirestoreService {
   Future<void> approveSpendLimit(String errandId, int newLimit) =>
       _errands.doc(errandId).update({'spendLimit': newLimit});
 
-  /// Requester cancels while the errand is still pending.
+  /// Requester cancels while the errand is awaiting approval or still open.
   Future<void> cancelErrand(String id, {String reason = ''}) => _errands
       .doc(id)
       .update({'status': AppConstants.statusCancelled, 'cancelReason': reason});
@@ -497,8 +500,347 @@ class FirestoreService {
     return batch.commit();
   }
 
-  Future<void> setSuspended(String uid, bool suspended) =>
-      _students.doc(uid).update({'suspended': suspended});
+  /// Suspends or reinstates an account and records it in the audit log.
+  Future<void> setSuspended(
+    String uid,
+    bool suspended, {
+    required String adminId,
+    String reason = '',
+    String? reportId,
+  }) {
+    final batch = _db.batch();
+    batch.update(_students.doc(uid), {
+      'suspended': suspended,
+      'suspensionReason': suspended ? reason : '',
+    });
+    batch.set(
+      _logs.doc(),
+      adminLog(
+        adminId: adminId,
+        action: suspended ? 'suspend_account' : 'reinstate_account',
+        targetType: 'student',
+        targetId: uid,
+        reason: reason,
+        reportId: reportId,
+      ),
+    );
+    return batch.commit();
+  }
+
+  // ---------- Admin review & moderation ----------
+
+  CollectionReference<Map<String, dynamic>> get _logs =>
+      _db.collection('adminLogs');
+
+  /// One immutable audit-log entry (`adminLogs`). The rules only accept an
+  /// entry written by the admin it names.
+  static Map<String, dynamic> adminLog({
+    required String adminId,
+    required String action,
+    required String targetType,
+    required String targetId,
+    String reason = '',
+    String? reportId,
+  }) => {
+    'adminId': adminId,
+    'action': action,
+    'targetType': targetType,
+    'targetId': targetId,
+    'reason': reason,
+    'reportId': reportId,
+    'at': DateTime.now().millisecondsSinceEpoch,
+  };
+
+  Stream<List<Map<String, dynamic>>> watchAdminLogs() => _logs.snapshots().map(
+    (s) =>
+        s.docs.map((d) => {'id': d.id, ...d.data()}).toList()..sort(
+          (a, b) => ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num),
+        ),
+  );
+
+  /// Shared approve / decline / remove transaction: checks the current
+  /// status, writes the decision and its audit entry together (the rules
+  /// require the entry named by `reviewLogId` to exist in the same write).
+  Future<ErrandModel> _review(
+    String errandId, {
+    required String adminId,
+    required String action,
+    required Set<String> from,
+    required Map<String, dynamic> Function(ErrandModel e, int now) update,
+    String reason = '',
+    String? reportId,
+  }) {
+    final ref = _errands.doc(errandId);
+    return _db.runTransaction((tx) async {
+      final data = (await tx.get(ref)).data();
+      if (data == null) throw StateError('This errand no longer exists.');
+      final e = ErrandModel.fromMap(data);
+      if (!from.contains(e.status)) {
+        throw StateError(
+          '${e.number} is already ${statusWord(e.status)}. Refresh and try again.',
+        );
+      }
+      if (e.isPendingReview && e.requesterId == adminId) {
+        throw StateError('You cannot review an errand you posted yourself.');
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final log = _logs.doc();
+      tx.set(
+        log,
+        adminLog(
+          adminId: adminId,
+          action: action,
+          targetType: 'errand',
+          targetId: errandId,
+          reason: reason,
+          reportId: reportId,
+        ),
+      );
+      tx.update(ref, {
+        ...update(e, now),
+        'reviewedBy': adminId,
+        'reviewedAt': now,
+        'reviewLogId': log.id,
+      });
+      return e;
+    });
+  }
+
+  static String statusWord(String s) => switch (s) {
+    AppConstants.statusPendingReview => 'awaiting approval',
+    AppConstants.statusPosted => 'approved',
+    AppConstants.statusDeclined => 'declined',
+    AppConstants.statusRemoved => 'removed',
+    AppConstants.statusCancelled => 'cancelled',
+    _ => 'in progress',
+  };
+
+  /// Admin approves a pending request: it becomes open to runners. If the
+  /// review took longer than the requested time limit, the runner gets a
+  /// fresh window instead of an already-expired errand.
+  Future<ErrandModel> approveErrand(String errandId, {required String adminId}) =>
+      _review(
+        errandId,
+        adminId: adminId,
+        action: 'approve_errand',
+        from: {AppConstants.statusPendingReview},
+        update: (e, now) => {
+          'status': AppConstants.statusPosted,
+          'deadlineAt': e.deadline > now
+              ? e.deadline
+              : now + e.timeLimitMinutes * 60000,
+        },
+      );
+
+  /// Admin declines a pending request with a reason shown to the requester.
+  Future<ErrandModel> declineErrand(
+    String errandId, {
+    required String adminId,
+    required String reason,
+  }) {
+    if (reason.trim().isEmpty) throw StateError('Give a reason for declining.');
+    return _review(
+      errandId,
+      adminId: adminId,
+      action: 'decline_errand',
+      from: {AppConstants.statusPendingReview},
+      reason: reason.trim(),
+      update: (e, now) => {
+        'status': AppConstants.statusDeclined,
+        'reviewNote': reason.trim(),
+      },
+    );
+  }
+
+  /// Statuses an admin may take down after a report.
+  static const removableStatuses = {
+    AppConstants.statusPosted,
+    AppConstants.statusAccepted,
+    AppConstants.statusInProgress,
+    AppConstants.statusAwaiting,
+    AppConstants.statusDisputed,
+  };
+
+  /// Admin removes a live errand (e.g. a confirmed report). It disappears
+  /// from the runner feed immediately.
+  Future<ErrandModel> removeErrand(
+    String errandId, {
+    required String adminId,
+    required String reason,
+    String? reportId,
+  }) {
+    if (reason.trim().isEmpty) throw StateError('Give a reason for removing.');
+    return _review(
+      errandId,
+      adminId: adminId,
+      action: 'remove_errand',
+      from: removableStatuses,
+      reason: reason.trim(),
+      reportId: reportId,
+      update: (e, now) => {
+        'status': AppConstants.statusRemoved,
+        'reviewNote': reason.trim(),
+      },
+    );
+  }
+
+  // ---------- Account activity (security log) ----------
+
+  static String get platformName => kIsWeb ? 'web' : defaultTargetPlatform.name;
+
+  /// Records a sign-in, sign-out, password change or profile update for
+  /// the signed-in user. Best effort: never blocks the action itself.
+  Future<void> recordActivity(
+    String uid,
+    String type, {
+    String role = 'student',
+  }) async {
+    try {
+      await _db.collection('activity').add({
+        'uid': uid,
+        'type': type,
+        'role': role,
+        'platform': platformName,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
+  }
+
+  /// The user's own recent account activity (newest first).
+  Stream<List<Map<String, dynamic>>> watchMyActivity(String uid) => _db
+      .collection('activity')
+      .where('uid', isEqualTo: uid)
+      .snapshots()
+      .map(
+        (s) =>
+            s.docs.map((d) => d.data()).toList()..sort(
+              (a, b) =>
+                  ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num),
+            ),
+      );
+
+  /// Admin: everyone's account activity (newest first, most recent 500).
+  Stream<List<Map<String, dynamic>>> watchAllActivity() => _db
+      .collection('activity')
+      .orderBy('at', descending: true)
+      .limit(500)
+      .snapshots()
+      .map((s) => s.docs.map((d) => d.data()).toList());
+
+  // ---------- Student ID roster ----------
+
+  DocumentReference<Map<String, dynamic>> get _regConfig =>
+      _db.collection('config').doc('registration');
+
+  Stream<bool> watchRosterRequired() =>
+      _regConfig.snapshots().map((d) => d.data()?['requireRoster'] == true);
+
+  Future<bool> rosterRequired() async =>
+      (await _regConfig.get()).data()?['requireRoster'] == true;
+
+  /// Whether a Student ID may register right now.
+  Future<bool> isEligible(String studentId) async {
+    if (!await rosterRequired()) return true;
+    return (await _db.collection('roster').doc(studentId.trim()).get()).exists;
+  }
+
+  Stream<int> watchRosterCount() =>
+      _db.collection('roster').snapshots().map((s) => s.docs.length);
+
+  /// Admin: turn the roster check on or off (logged).
+  Future<void> setRosterRequired(bool on, {required String adminId}) {
+    final batch = _db.batch();
+    batch.set(_regConfig, {'requireRoster': on}, SetOptions(merge: true));
+    batch.set(
+      _logs.doc(),
+      adminLog(
+        adminId: adminId,
+        action: on ? 'roster_required_on' : 'roster_required_off',
+        targetType: 'config',
+        targetId: 'registration',
+      ),
+    );
+    return batch.commit();
+  }
+
+  /// Admin: adds Student IDs to the roster. Each line is
+  /// `2024123456[, Full Name[, Program]]`. Returns how many were added and
+  /// the lines that were not valid Student IDs.
+  Future<({int added, List<String> invalid})> importRoster(
+    String text, {
+    required String adminId,
+  }) async {
+    final valid = <String, Map<String, dynamic>>{};
+    final invalid = <String>[];
+    for (final raw in text.split(RegExp(r'[\r\n]+'))) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final parts = line.split(RegExp(r'[,\t;]')).map((p) => p.trim()).toList();
+      final id = parts.first;
+      if (!RegExp(r'^\d{10}$').hasMatch(id)) {
+        invalid.add(line);
+        continue;
+      }
+      valid[id] = {
+        'studentId': id,
+        if (parts.length > 1 && parts[1].isNotEmpty) 'fullName': parts[1],
+        if (parts.length > 2 && parts[2].isNotEmpty) 'program': parts[2],
+        'addedAt': DateTime.now().millisecondsSinceEpoch,
+      };
+    }
+    final ids = valid.keys.toList();
+    for (var i = 0; i < ids.length; i += 400) {
+      final batch = _db.batch();
+      for (final id in ids.skip(i).take(400)) {
+        batch.set(_db.collection('roster').doc(id), valid[id]!);
+      }
+      await batch.commit();
+    }
+    if (ids.isNotEmpty) {
+      await _logs.add(
+        adminLog(
+          adminId: adminId,
+          action: 'roster_import',
+          targetType: 'config',
+          targetId: 'roster',
+          reason: '${ids.length} Student IDs',
+        ),
+      );
+    }
+    return (added: ids.length, invalid: invalid);
+  }
+
+  // ---------- Administrator access ----------
+
+  Stream<List<Map<String, dynamic>>> watchAdmins() => _db
+      .collection('admins')
+      .snapshots()
+      .map((s) => s.docs.map((d) => {'uid': d.id, ...d.data()}).toList());
+
+  /// Removes another administrator's access (logged). The rules never let
+  /// an admin revoke themselves, so at least one admin always remains.
+  Future<void> revokeAdmin(
+    String uid, {
+    required String adminId,
+    required String reason,
+  }) {
+    if (uid == adminId) {
+      throw StateError('You cannot revoke your own access.');
+    }
+    final batch = _db.batch();
+    batch.delete(_db.collection('admins').doc(uid));
+    batch.set(
+      _logs.doc(),
+      adminLog(
+        adminId: adminId,
+        action: 'revoke_admin',
+        targetType: 'admin',
+        targetId: uid,
+        reason: reason,
+      ),
+    );
+    return batch.commit();
+  }
 
   // ---------- Profile pictures ----------
 

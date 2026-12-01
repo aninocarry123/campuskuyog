@@ -79,6 +79,11 @@ def m_exists(path, value=True):
             'result': {'value': value}}
 
 
+def m_exists_after(path, value=True):
+    return {'function': 'existsAfter', 'args': [{'exactValue': doc(path)}],
+            'result': {'value': value}}
+
+
 # Lookups every test may hit. Unlisted admins/receipts don't exist.
 BASE_MOCKS = [
     m_get('students/req', student('req', '2024000001')),
@@ -139,12 +144,86 @@ def stats(sum_, count, rs=0, rc=0, qs=0, qc=0, last='e1_req'):
             'requesterSum': qs, 'requesterCount': qc, 'lastRatingId': last}
 
 
+def log_entry(action='approve_errand', admin='admin1', target='e1',
+              reason=''):
+    return {'adminId': admin, 'action': action, 'targetType': 'errand',
+            'targetId': target, 'reason': reason, 'reportId': None,
+            'at': NOW_MS}
+
+
+def log_after(action, admin='admin1', target='e1'):
+    """The audit entry an admin decision points to (same transaction)."""
+    return m_get_after('adminLogs/L1', log_entry(action, admin, target))
+
+
+def approve(e, by='admin1'):
+    return upd(e, status='posted', reviewedBy=by, reviewedAt=NOW_MS,
+               reviewLogId='L1', deadlineAt=NOW_MS + 1800000)
+
+
+def review(e, status, note, by='admin1'):
+    return upd(e, status=status, reviewedBy=by, reviewedAt=NOW_MS,
+               reviewLogId='L1', reviewNote=note)
+
+
+def errand_report(reporter='run', **changes):
+    r = {'id': f'errand_e1_{reporter}', 'reporterId': reporter,
+         'reportedId': 'req', 'errandId': 'e1', 'type': 'errand',
+         'reason': 'Fraud or scam attempt', 'details': 'Asks for GCash first',
+         'status': 'open', 'resolution': '', 'createdAt': NOW_MS,
+         'resolvedAt': None}
+    r.update(changes)
+    return r
+
+
+def txn(item_pay='cash', fee_pay='cash', item=100, fee=20, runner='run',
+        **changes):
+    pts = (item if item_pay == 'points' else 0) + \
+          (fee if fee_pay == 'points' else 0)
+    t = {'id': 'e1', 'errandId': 'e1', 'requesterId': 'req',
+         'runnerId': runner, 'itemCost': item, 'serviceFee': fee,
+         'itemPayMethod': item_pay, 'feePayMethod': fee_pay,
+         'pointsToRunner': pts, 'hoursEarned': pts / 100,
+         'createdAt': NOW_MS}
+    t.update(changes)
+    return t
+
+
+def balance_after(points):
+    return m_get_after('students/req', student('req', '2024000001',
+                                               points=points))
+
+
+def notif(to='req', frm='run', type_='delivered', errand_id='e1'):
+    n = {'id': 'n1', 'toUid': to, 'fromUid': frm, 'type': type_,
+         'title': 'Runner is on the way', 'body': 'E1001', 'read': False,
+         'createdAt': NOW_MS}
+    if errand_id:
+        n['errandId'] = errand_id
+    return n
+
+
+def activity(uid='req', type_='sign_in', **changes):
+    a = {'uid': uid, 'type': type_, 'role': 'student',
+         'platform': 'android', 'at': NOW_MS}
+    a.update(changes)
+    return a
+
+
+ROSTER_ON = [m_exists('config/registration'),
+             m_get('config/registration', {'requireRoster': True})]
+
+
 RATING = {'id': 'e1_req', 'errandId': 'e1', 'raterId': 'req',
           'rateeId': 'run', 'role': 'runner', 'stars': 4, 'feedback': '',
           'createdAt': NOW_MS}
 
 
-posted = errand()
+posted = errand()                 # approved by an admin, open to runners
+pending = errand('pending')       # submitted, awaiting admin approval
+declined = upd(errand('declined'), reviewedBy='admin1', reviewNote='No')
+removed = upd(errand('removed', runner='run'), reviewedBy='admin1',
+              reviewNote='Scam')
 accepted = errand('accepted', runner='run')
 inprog = errand('in_progress', runner='run')
 inprog_r = errand('in_progress', runner='run', has_receipt=True)
@@ -190,17 +269,111 @@ CASES = [
     case('other student cannot read ID photo', DENY, 'get',
          'verifications/new', 'run', resource={'uid': 'new', 'image': 'x'}),
 
-    # --- posting
-    case('post: verified student', ALLOW, 'create', 'errands/e1', 'req',
-         new=posted),
+    # --- posting (every request waits for admin approval)
+    case('post: verified student submits for approval', ALLOW, 'create',
+         'errands/e1', 'req', new=pending),
+    case('post: cannot skip approval (status posted)', DENY, 'create',
+         'errands/e1', 'req', new=posted),
+    case('post: cannot forge an approval', DENY, 'create', 'errands/e1',
+         'req', new=upd(pending, reviewedBy='admin1', reviewedAt=NOW_MS)),
     case('post: unverified student blocked', DENY, 'create', 'errands/e1',
-         'new', new=upd(posted, requesterId='new')),
+         'new', new=upd(pending, requesterId='new')),
     case('post: suspended student blocked', DENY, 'create', 'errands/e1',
-         'sus', new=upd(posted, requesterId='sus')),
+         'sus', new=upd(pending, requesterId='sus')),
     case('post: limit below item cost rejected', DENY, 'create',
-         'errands/e1', 'req', new=upd(posted, spendLimit=50)),
+         'errands/e1', 'req', new=upd(pending, spendLimit=50)),
     case('post: reward below minimum rejected', DENY, 'create',
-         'errands/e1', 'req', new=upd(posted, serviceFee=5)),
+         'errands/e1', 'req', new=upd(pending, serviceFee=5)),
+
+    # --- who can see an errand
+    case('see: runner cannot read a pending errand', DENY, 'get',
+         'errands/e1', 'run', resource=pending),
+    case('see: runner feed query excludes pending', DENY, 'list',
+         'errands/e1', 'run', resource=pending),
+    case('see: runner cannot read a declined errand', DENY, 'get',
+         'errands/e1', 'run', resource=declined),
+    case('see: requester reads own pending errand', ALLOW, 'get',
+         'errands/e1', 'req', resource=pending),
+    case('see: admin reads pending errand', ALLOW, 'get', 'errands/e1',
+         'admin1', resource=pending),
+    case('see: runner reads approved errand', ALLOW, 'get', 'errands/e1',
+         'run', resource=posted),
+    case('see: runner feed query lists approved errands', ALLOW, 'list',
+         'errands/e1', 'run', resource=posted),
+    case('see: assigned runner still sees a removed errand', ALLOW, 'get',
+         'errands/e1', 'run', resource=removed),
+    case('see: other students cannot read a removed errand', DENY, 'get',
+         'errands/e1', 'new', resource=removed),
+
+    # --- admin approval
+    case('approve: admin with audit entry', ALLOW, 'update', 'errands/e1',
+         'admin1', resource=pending, new=approve(pending),
+         mocks=[log_after('approve_errand')]),
+    case('approve: without an audit entry', DENY, 'update', 'errands/e1',
+         'admin1', resource=pending, new=approve(pending),
+         mocks=[m_get_after('adminLogs/L1', {})]),
+    case('approve: audit entry for another errand', DENY, 'update',
+         'errands/e1', 'admin1', resource=pending, new=approve(pending),
+         mocks=[log_after('approve_errand', target='e2')]),
+    case('approve: audit entry for a different action', DENY, 'update',
+         'errands/e1', 'admin1', resource=pending, new=approve(pending),
+         mocks=[log_after('decline_errand')]),
+    case('approve: recorded under another admin', DENY, 'update',
+         'errands/e1', 'admin1', resource=pending,
+         new=approve(pending, by='admin2'),
+         mocks=[log_after('approve_errand')]),
+    case('approve: student cannot approve', DENY, 'update', 'errands/e1',
+         'run', resource=pending, new=approve(pending, by='run'),
+         mocks=[log_after('approve_errand', admin='run')]),
+    case('approve: requester cannot approve own', DENY, 'update',
+         'errands/e1', 'req', resource=pending, new=approve(pending, by='req'),
+         mocks=[log_after('approve_errand', admin='req')]),
+    case('approve: admin cannot approve own request', DENY, 'update',
+         'errands/e1', 'admin1', resource=upd(pending, requesterId='admin1'),
+         new=approve(upd(pending, requesterId='admin1')),
+         mocks=[log_after('approve_errand')]),
+    case('approve: cannot change the errand while approving', DENY, 'update',
+         'errands/e1', 'admin1', resource=pending,
+         new=upd(approve(pending), serviceFee=400),
+         mocks=[log_after('approve_errand')]),
+    case('approve: legacy edit cannot open a pending errand', DENY,
+         'update', 'errands/e1', 'admin1', resource=pending,
+         new=upd(pending, status='posted')),
+    case('accept: pending errand cannot be accepted', DENY, 'update',
+         'errands/e1', 'run', resource=pending,
+         new=upd(pending, status='accepted', runnerId='run',
+                 acceptedAt=NOW_MS)),
+
+    # --- admin rejection / removal
+    case('decline: admin with reason and audit entry', ALLOW, 'update',
+         'errands/e1', 'admin1', resource=pending,
+         new=review(pending, 'declined', 'Off-campus pick-up'),
+         mocks=[log_after('decline_errand')]),
+    case('decline: reason required', DENY, 'update', 'errands/e1', 'admin1',
+         resource=pending, new=review(pending, 'declined', ''),
+         mocks=[log_after('decline_errand')]),
+    case('decline: student cannot decline', DENY, 'update', 'errands/e1',
+         'run', resource=pending, new=review(pending, 'declined', 'x', 'run'),
+         mocks=[log_after('decline_errand', admin='run')]),
+    case('decline: cannot reopen a declined errand', DENY, 'update',
+         'errands/e1', 'admin1', resource=declined,
+         new=upd(declined, status='posted')),
+    case('remove: admin removes an approved errand', ALLOW, 'update',
+         'errands/e1', 'admin1', resource=posted,
+         new=review(posted, 'removed', 'Confirmed scam'),
+         mocks=[log_after('remove_errand')]),
+    case('remove: needs an audit entry', DENY, 'update', 'errands/e1',
+         'admin1', resource=posted,
+         new=review(posted, 'removed', 'Confirmed scam'),
+         mocks=[m_get_after('adminLogs/L1', {})]),
+    case('remove: student cannot remove', DENY, 'update', 'errands/e1',
+         'run', resource=posted,
+         new=review(posted, 'removed', 'x', 'run'),
+         mocks=[log_after('remove_errand', admin='run')]),
+    case('admin archives a declined errand', ALLOW, 'update', 'errands/e1',
+         'admin1', resource=declined,
+         new=upd(declined, archived=True, details='', requesterId='',
+                 runnerId=None)),
     case('post: create private PIN', ALLOW, 'create',
          'errands/e1/private/pin', 'req',
          new={'pin': '123456', 'expiresAt': NOW},
@@ -316,10 +489,59 @@ CASES = [
          mocks=[errand_mock(awaiting)]),
 
     # --- payment, cancel, dispute
-    case('requester pays', ALLOW, 'update', 'errands/e1', 'req',
-         resource=handed, new=upd(handed, status='paid')),
-    case('requester cancels pending', ALLOW, 'update', 'errands/e1', 'req',
-         resource=posted, new=upd(posted, status='cancelled')),
+    case('requester pays (points -> paid)', ALLOW, 'update', 'errands/e1',
+         'req', resource=handed, new=upd(handed, status='paid'),
+         mocks=[m_exists_after('transactions/e1'),
+                m_get_after('transactions/e1', txn('points', 'points'))]),
+    case('requester pays cash -> fulfilled', ALLOW, 'update', 'errands/e1',
+         'req', resource=handed, new=upd(handed, status='fulfilled'),
+         mocks=[m_exists_after('transactions/e1'),
+                m_get_after('transactions/e1', txn())]),
+    case('pay: cannot mark paid without a payment record', DENY, 'update',
+         'errands/e1', 'req', resource=handed, new=upd(handed, status='paid'),
+         mocks=[m_exists_after('transactions/e1', False)]),
+    case('pay: cash payment cannot claim hours (paid)', DENY, 'update',
+         'errands/e1', 'req', resource=handed, new=upd(handed, status='paid'),
+         mocks=[m_exists_after('transactions/e1'),
+                m_get_after('transactions/e1', txn())]),
+
+    # --- transactions must match the errand
+    case('tx: cash payment record', ALLOW, 'create', 'transactions/e1',
+         'req', new=txn(), mocks=[errand_mock(handed), balance_after(500)]),
+    case('tx: points payment deducts the points', ALLOW, 'create',
+         'transactions/e1', 'req', new=txn('points', 'points'),
+         mocks=[errand_mock(handed), balance_after(380)]),
+    case('tx: points not actually deducted', DENY, 'create',
+         'transactions/e1', 'req', new=txn('points', 'points'),
+         mocks=[errand_mock(handed), balance_after(500)]),
+    case('tx: inflated service hours', DENY, 'create', 'transactions/e1',
+         'req', new=txn('points', 'points', hoursEarned=50.0),
+         mocks=[errand_mock(handed), balance_after(380)]),
+    case('tx: points to runner do not match methods', DENY, 'create',
+         'transactions/e1', 'req', new=txn(pointsToRunner=120, hoursEarned=1.2),
+         mocks=[errand_mock(handed), balance_after(380)]),
+    case('tx: item cost must be the actual cost', DENY, 'create',
+         'transactions/e1', 'req', new=txn(item=95),
+         mocks=[errand_mock(handed), balance_after(500)]),
+    case('tx: reward must match the errand', DENY, 'create',
+         'transactions/e1', 'req', new=txn(fee=200),
+         mocks=[errand_mock(handed), balance_after(500)]),
+    case('tx: runner must be the errand runner', DENY, 'create',
+         'transactions/e1', 'req', new=txn(runner='new'),
+         mocks=[errand_mock(handed), balance_after(500)]),
+    case('tx: not before hand-off', DENY, 'create', 'transactions/e1',
+         'req', new=txn(), mocks=[errand_mock(awaiting), balance_after(500)]),
+    case('tx: runner cannot write the payment record', DENY, 'create',
+         'transactions/e1', 'run', new=upd(txn(), requesterId='run'),
+         mocks=[errand_mock(handed), balance_after(500)]),
+    case('tx: requester cannot edit it afterwards', DENY, 'update',
+         'transactions/e1', 'req', resource=txn(),
+         new=txn(pointsToRunner=500), mocks=[errand_mock(handed)]),
+    case('requester cancels open errand', ALLOW, 'update', 'errands/e1',
+         'req', resource=posted, new=upd(posted, status='cancelled')),
+    case('requester cancels while awaiting approval', ALLOW, 'update',
+         'errands/e1', 'req', resource=pending,
+         new=upd(pending, status='cancelled')),
     case('cannot cancel after accept', DENY, 'update', 'errands/e1', 'req',
          resource=accepted, new=upd(accepted, status='cancelled')),
     case('runner raises dispute', ALLOW, 'update', 'errands/e1', 'run',
@@ -333,10 +555,23 @@ CASES = [
 
     # --- notifications
     case('notify other party', ALLOW, 'create', 'notifications/n1', 'run',
-         new={'id': 'n1', 'toUid': 'req', 'fromUid': 'run',
-              'type': 'accepted', 'title': 'Runner accepted',
-              'body': 'Hi', 'errandId': 'e1', 'read': False,
-              'createdAt': NOW_MS}),
+         new=notif(), mocks=[errand_mock(awaiting)]),
+    case('notify: not someone outside the errand', DENY, 'create',
+         'notifications/n1', 'run', new=notif(to='new'),
+         mocks=[errand_mock(awaiting)]),
+    case('notify: outsider cannot notify a participant', DENY, 'create',
+         'notifications/n1', 'new', new=notif(frm='new'),
+         mocks=[errand_mock(awaiting)]),
+    case('notify: student cannot send fake system alerts', DENY, 'create',
+         'notifications/n1', 'run',
+         new=upd(notif(type_='system', errand_id=None),
+                 title='Your account was suspended')),
+    case('notify: unknown type rejected', DENY, 'create', 'notifications/n1',
+         'run', new=notif(type_='verification'),
+         mocks=[errand_mock(awaiting)]),
+    case('notify: admin can notify anyone', ALLOW, 'create',
+         'notifications/n1', 'admin1',
+         new=notif(to='new', frm='admin1', type_='system', errand_id=None)),
     case('cannot forge sender', DENY, 'create', 'notifications/n1', 'run',
          new={'id': 'n1', 'toUid': 'req', 'fromUid': 'admin1',
               'type': 'system', 'title': 'x', 'body': 'x', 'read': False,
@@ -429,6 +664,52 @@ CASES = [
     case('admin resolves report', ALLOW, 'update', 'reports/r1', 'admin1',
          resource={'reporterId': 'req', 'status': 'open'},
          new={'reporterId': 'req', 'status': 'resolved'}),
+    case('errand report: student reports an approved errand', ALLOW,
+         'create', 'reports/errand_e1_run', 'run', new=errand_report(),
+         mocks=[errand_mock(posted), m_exists('errands/e1')]),
+    case('errand report: one per student (second is an update)', DENY,
+         'update', 'reports/errand_e1_run', 'run',
+         resource=errand_report(), new=errand_report(details='again'),
+         mocks=[errand_mock(posted), m_exists('errands/e1')]),
+    case('errand report: free-form id cannot dodge the limit', DENY,
+         'create', 'reports/r2', 'run', new=errand_report(),
+         mocks=[errand_mock(posted), m_exists('errands/e1')]),
+    case('errand report: cannot report own errand', DENY, 'create',
+         'reports/errand_e1_req', 'req', new=errand_report('req'),
+         mocks=[errand_mock(posted), m_exists('errands/e1')]),
+    case('errand report: unverified student blocked', DENY, 'create',
+         'reports/errand_e1_new', 'new', new=errand_report('new'),
+         mocks=[errand_mock(posted), m_exists('errands/e1')]),
+    case('errand report: cannot pre-resolve', DENY, 'create',
+         'reports/errand_e1_run', 'run',
+         new=errand_report(resolution='nothing wrong'),
+         mocks=[errand_mock(posted), m_exists('errands/e1')]),
+    case('errand report: must name the real requester', DENY, 'create',
+         'reports/errand_e1_run', 'run',
+         new=errand_report(reportedId='someone'),
+         mocks=[errand_mock(posted), m_exists('errands/e1')]),
+    case('reports: student cannot change a report', DENY, 'update',
+         'reports/errand_e1_run', 'run', resource=errand_report(),
+         new=errand_report(status='dismissed')),
+    case('reports: admin marks under review', ALLOW, 'update',
+         'reports/errand_e1_run', 'admin1', resource=errand_report(),
+         new=errand_report(status='under_review', reviewedBy='admin1')),
+
+    # --- audit log
+    case('log: admin writes own entry', ALLOW, 'create', 'adminLogs/L1',
+         'admin1', new=log_entry()),
+    case('log: cannot write as another admin', DENY, 'create',
+         'adminLogs/L1', 'admin1', new=log_entry(admin='admin2')),
+    case('log: students cannot write', DENY, 'create', 'adminLogs/L1', 'run',
+         new=log_entry(admin='run')),
+    case('log: entries cannot be edited', DENY, 'update', 'adminLogs/L1',
+         'admin1', resource=log_entry(), new=log_entry(reason='changed')),
+    case('log: entries cannot be deleted', DENY, 'delete', 'adminLogs/L1',
+         'admin1', resource=log_entry()),
+    case('log: students cannot read', DENY, 'get', 'adminLogs/L1', 'run',
+         resource=log_entry()),
+    case('log: admins can read', ALLOW, 'get', 'adminLogs/L1', 'admin1',
+         resource=log_entry()),
 
     # --- profile photos
     case('avatar: upload own photo', ALLOW, 'create', 'avatars/req', 'req',
@@ -450,9 +731,82 @@ CASES = [
     case('avatar: other students cannot view', DENY, 'get', 'avatars/req',
          'run', resource={'image': 'b2xk', 'updatedAt': 1}),
 
+    # --- input validation
+    case('post: oversized title rejected', DENY, 'create', 'errands/e1',
+         'req', new=upd(pending, title='x' * 500)),
+    case('post: unknown category rejected', DENY, 'create', 'errands/e1',
+         'req', new=upd(pending, category='Anything')),
+    case('post: unknown urgency rejected', DENY, 'create', 'errands/e1',
+         'req', new=upd(pending, urgency='asap!!')),
+    case('post: zero time limit rejected', DENY, 'create', 'errands/e1',
+         'req', new=upd(pending, timeLimitMinutes=0)),
+    case('profile: oversized name rejected', DENY, 'update', 'students/req',
+         'req', resource=student('req', '2024000001'),
+         new=upd(student('req', '2024000001'), fullName='x' * 500)),
+    case('profile: normal update', ALLOW, 'update', 'students/req', 'req',
+         resource=student('req', '2024000001'),
+         new=upd(student('req', '2024000001'), fullName='Maya Santos',
+                 phone='09171234567')),
+
+    # --- student ID roster
+    case('roster off: any valid Student ID can register', ALLOW, 'create',
+         'studentIds/2024999999', 'u9', new={'uid': 'u9'}),
+    case('roster on: unlisted Student ID blocked', DENY, 'create',
+         'studentIds/2024999999', 'u9', new={'uid': 'u9'}, mocks=ROSTER_ON),
+    case('roster on: listed Student ID allowed', ALLOW, 'create',
+         'studentIds/2024999999', 'u9', new={'uid': 'u9'},
+         mocks=ROSTER_ON + [m_exists('roster/2024999999')]),
+    case('register: malformed Student ID rejected', DENY, 'create',
+         'studentIds/abc', 'u9', new={'uid': 'u9'}),
+    case('roster: students cannot add themselves', DENY, 'create',
+         'roster/2024999999', 'u9', new={'studentId': '2024999999'}),
+    case('roster: admin manages roster', ALLOW, 'create',
+         'roster/2024999999', 'admin1', new={'studentId': '2024999999'}),
+    case('config: students cannot switch roster off', DENY, 'update',
+         'config/registration', 'req', resource={'requireRoster': True},
+         new={'requireRoster': False}),
+
+    # --- account activity
+    case('activity: record own sign-in', ALLOW, 'create', 'activity/a1',
+         'req', new=activity()),
+    case('activity: cannot record for someone else', DENY, 'create',
+         'activity/a1', 'req', new=activity(uid='run')),
+    case('activity: unknown type rejected', DENY, 'create', 'activity/a1',
+         'req', new=activity(type_='make_admin')),
+    case('activity: extra fields rejected', DENY, 'create', 'activity/a1',
+         'req', new=activity(ip='1.2.3.4', note='x')),
+    case('activity: cannot be edited', DENY, 'update', 'activity/a1', 'req',
+         resource=activity(), new=activity(at=1)),
+    case('activity: cannot be deleted', DENY, 'delete', 'activity/a1', 'req',
+         resource=activity()),
+    case('activity: own history readable', ALLOW, 'get', 'activity/a1',
+         'req', resource=activity()),
+    case('activity: others cannot read it', DENY, 'get', 'activity/a1',
+         'run', resource=activity()),
+    case('activity: admins can review it', ALLOW, 'get', 'activity/a1',
+         'admin1', resource=activity()),
+
+    # --- removing access
+    case('admin revokes another admin', ALLOW, 'delete', 'admins/admin2',
+         'admin1', resource={'fullName': 'B', 'email': 'b@x'}),
+    case('admin cannot revoke themselves', DENY, 'delete', 'admins/admin1',
+         'admin1', resource={'fullName': 'A', 'email': 'a@x'}),
+    case('student cannot revoke an admin', DENY, 'delete', 'admins/admin1',
+         'req', resource={'fullName': 'A', 'email': 'a@x'}),
+    case('admin suspends a student', ALLOW, 'update', 'students/req',
+         'admin1', resource=student('req', '2024000001'),
+         new=upd(student('req', '2024000001'), suspended=True,
+                 suspensionReason='Repeated fake errands')),
+
     # --- anonymous
     case('signed-out users read nothing', DENY, 'get', 'errands/e1', None,
          resource=posted),
+    case('signed-out: no student profiles', DENY, 'get', 'students/req',
+         None, resource=student('req', '2024000001')),
+    case('signed-out: no reports', DENY, 'get', 'reports/r1', None,
+         resource={'reporterId': 'req'}),
+    case('signed-out: cannot post', DENY, 'create', 'errands/e1', None,
+         new=pending),
 ]
 
 

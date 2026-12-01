@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/student_model.dart';
 import '../utils/app_constants.dart';
+import 'firestore_service.dart';
 import 'push_service.dart';
 
 class AuthService {
@@ -51,6 +52,15 @@ class AuthService {
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
     try {
+      // Eligibility: when USG/OSA has turned on the roster check, only
+      // Student IDs on the official roster may register (also enforced by
+      // the security rules on the Student ID reservation).
+      if (!await FirestoreService.instance.isEligible(id)) {
+        throw StateError(
+          'This Student ID is not on the USTP student roster. Check the '
+          'number, or contact USG/OSA if you are a currently enrolled student.',
+        );
+      }
       final reserved = await _db.collection('studentIds').doc(id).get();
       if (reserved.exists) {
         throw StateError('This Student ID is already registered.');
@@ -63,8 +73,8 @@ class AuthService {
       await cred.user!.delete();
       if (e.code == 'permission-denied') {
         throw StateError(
-          'The server rejected the registration. The Firestore security '
-          'rules may be out of date; ask the admin to deploy them.',
+          'Registration could not be completed. Check your Student ID and '
+          'try again, or contact USG/OSA.',
         );
       }
       rethrow;
@@ -86,10 +96,19 @@ class AuthService {
       await _auth.signOut();
       throw StateError('No student profile found for this account.');
     }
+    await FirestoreService.instance.recordActivity(cred.user!.uid, 'sign_in');
   }
 
-  Future<void> sendPasswordReset(String email) =>
-      _auth.sendPasswordResetEmail(email: email.trim());
+  /// Sends a reset link. Unknown emails get the same response as known ones
+  /// so the form cannot be used to discover who has an account.
+  Future<void> sendPasswordReset(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email.trim());
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'user-not-found') return;
+      rethrow;
+    }
+  }
 
   /// Completes a reset with the code from the email link (oobCode).
   Future<void> confirmPasswordReset(String code, String newPassword) =>
@@ -123,8 +142,32 @@ class AuthService {
       .snapshots()
       .map((d) => d.data() == null ? null : StudentModel.fromMap(d.data()!));
 
-  Future<void> updatePassword(String newPassword) =>
-      _auth.currentUser!.updatePassword(newPassword);
+  /// Changes the password after confirming the current one, so a phone
+  /// left unlocked is not enough to take over the account.
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+    String role = 'student',
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Please log in again.');
+    final email = user.email;
+    if (email == null || email.isEmpty) {
+      throw StateError('This account has no email; use "Forgot password".');
+    }
+    if (newPassword == currentPassword) {
+      throw StateError('Choose a password different from the current one.');
+    }
+    await user.reauthenticateWithCredential(
+      EmailAuthProvider.credential(email: email, password: currentPassword),
+    );
+    await user.updatePassword(newPassword);
+    await FirestoreService.instance.recordActivity(
+      user.uid,
+      'password_change',
+      role: role,
+    );
+  }
 
   // ---------- Admins ----------
 
@@ -173,6 +216,11 @@ class AuthService {
       await _auth.signOut();
       throw StateError('This account is not a USG / OSA admin.');
     }
+    await FirestoreService.instance.recordActivity(
+      cred.user!.uid,
+      'sign_in',
+      role: 'admin',
+    );
   }
 
   Future<Map<String, dynamic>?> adminProfile() async {
@@ -181,7 +229,13 @@ class AuthService {
     return (await _db.collection('admins').doc(uid).get()).data();
   }
 
-  Future<void> logout() async {
+  /// Signs out: records it, stops push notifications to this device, then
+  /// ends the Firebase session. AuthGate then clears every open screen.
+  Future<void> logout({String role = 'student'}) async {
+    final uid = _auth.currentUser?.uid;
+    if (uid != null) {
+      await FirestoreService.instance.recordActivity(uid, 'sign_out', role: role);
+    }
     await PushService.instance.unregister();
     await _auth.signOut();
   }

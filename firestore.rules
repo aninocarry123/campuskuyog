@@ -34,13 +34,45 @@ service cloud.firestore {
     function completed() {
       return ['handed_off', 'paid', 'hours_pending', 'approved', 'rejected', 'fulfilled'];
     }
+    // Errands runners must never see: awaiting USG/OSA approval, declined,
+    // or taken down after a report.
+    function hidden() { return ['pending', 'declined', 'removed']; }
+
+    // Optional text field: a string no longer than n characters.
+    function text(d, k, n) {
+      return !(k in d) || (d[k] is string && d[k].size() <= n);
+    }
+    // Errand content stays within the limits the app enforces, so crafted
+    // requests cannot store oversized or malformed records.
+    function validErrand(d) {
+      return text(d, 'title', 120) && text(d, 'details', 1000)
+        && text(d, 'pickup', 200) && text(d, 'dropoff', 200)
+        && text(d, 'instructions', 500)
+        && d.category in ['Canteen / Food order', 'Printing / Photocopy',
+                          'Fetching', 'Document drop-off']
+        && d.urgency in ['can_wait', 'needed_now', 'very_urgent']
+        && d.timeLimitMinutes is int
+        && d.timeLimitMinutes >= 1 && d.timeLimitMinutes <= 1440
+        && d.itemCost <= 100000
+        && d.get('spendLimit', 0) is int
+        && d.get('spendLimit', 0) <= 100000;
+    }
+    // Student ID roster: when USG/OSA turns it on, only listed Student IDs
+    // can register.
+    function rosterRequired() {
+      return exists(/databases/$(database)/documents/config/registration)
+        && get(/databases/$(database)/documents/config/registration).data.get('requireRoster', false) == true;
+    }
 
     // Admin accounts: created once with a single-use code (adminCodes).
     match /admins/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
       allow create: if signedIn() && request.auth.uid == uid
         && getAfter(/databases/$(database)/documents/adminCodes/$(request.resource.data.code)).data.usedBy == request.auth.uid;
-      allow update, delete: if false;
+      allow update: if false;
+      // Another admin can revoke access (never their own, so at least one
+      // admin always remains). The decision is logged in adminLogs.
+      allow delete: if isAdmin() && request.auth.uid != uid;
     }
 
     // Seed codes in the console: doc id KUYOG-XXXX, field used = false.
@@ -60,8 +92,22 @@ service cloud.firestore {
       allow get: if signedIn();
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid']);
+        && request.resource.data.keys().hasOnly(['uid'])
+        && sid.matches('^[0-9]{10}$')
+        && (!rosterRequired()
+            || exists(/databases/$(database)/documents/roster/$(sid)));
       allow update, delete: if isAdmin();
+    }
+
+    // Official Student ID roster (no personal data beyond the ID, an
+    // optional name and program). Managed by USG/OSA.
+    match /roster/{sid} {
+      allow get: if signedIn();
+      allow list, create, update, delete: if isAdmin();
+    }
+    match /config/{doc} {
+      allow get: if signedIn();
+      allow list, create, update, delete: if isAdmin();
     }
 
     match /students/{uid} {
@@ -79,6 +125,10 @@ service cloud.firestore {
                               'notifPrefs', 'validationStatus'])
         && request.resource.data.points <= resource.data.points
         && request.resource.data.points >= 0
+        && text(request.resource.data, 'fullName', 100)
+        && text(request.resource.data, 'email', 120)
+        && text(request.resource.data, 'program', 120)
+        && text(request.resource.data, 'phone', 20)
         && (!('validationStatus' in changed())
             || (resource.data.validationStatus in ['unsubmitted', 'rejected']
                 && request.resource.data.validationStatus == 'pending')));
@@ -108,10 +158,22 @@ service cloud.firestore {
     }
 
     match /errands/{id} {
-      allow read: if signedIn();
+      // Approved errands are public to students. Pending / declined /
+      // removed ones only to their requester, their runner and admins, so a
+      // runner cannot see an unapproved errand even by querying directly.
+      allow read: if signedIn()
+        && (resource == null
+            || !(resource.data.status in hidden())
+            || resource.data.requesterId == request.auth.uid
+            || resource.data.runnerId == request.auth.uid
+            || isAdmin());
+
+      // Every new errand waits for admin approval and carries no review data.
       allow create: if verified()
         && request.resource.data.requesterId == request.auth.uid
-        && request.resource.data.status == 'posted'
+        && request.resource.data.status == 'pending'
+        && !request.resource.data.keys().hasAny(['reviewedBy', 'reviewedAt', 'reviewNote', 'reviewLogId'])
+        && validErrand(request.resource.data)
         && request.resource.data.runnerId == null
         && request.resource.data.itemCost is int
         && request.resource.data.itemCost >= 0
@@ -121,7 +183,59 @@ service cloud.firestore {
         && request.resource.data.get('spendLimit', request.resource.data.itemCost)
              >= request.resource.data.itemCost;
 
-      allow update: if isAdmin()
+      // An admin decision must name the deciding admin and be recorded in
+      // an audit entry written in the same transaction.
+      function reviewLog() {
+        return getAfter(/databases/$(database)/documents/adminLogs/$(request.resource.data.reviewLogId)).data;
+      }
+      function loggedReview(action) {
+        return request.resource.data.reviewedBy == request.auth.uid
+          && request.resource.data.reviewedAt is int
+          && reviewLog().adminId == request.auth.uid
+          && reviewLog().targetId == id
+          && reviewLog().action == action;
+      }
+      function reviewFields() {
+        return ['status', 'reviewedBy', 'reviewedAt', 'reviewLogId', 'reviewNote'];
+      }
+      function hasReason() {
+        return request.resource.data.reviewNote is string
+          && request.resource.data.reviewNote.size() > 0
+          && request.resource.data.reviewNote.size() <= 500;
+      }
+      function adminUpdate() {
+        return isAdmin() && (
+          // approve: pending -> open to runners (never your own request)
+          (resource.data.status == 'pending'
+            && resource.data.requesterId != request.auth.uid
+            && request.resource.data.status == 'posted'
+            && changed().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'reviewLogId', 'deadlineAt'])
+            && loggedReview('approve_errand'))
+          // decline: pending -> declined, with a reason for the requester
+          || (resource.data.status == 'pending'
+            && resource.data.requesterId != request.auth.uid
+            && request.resource.data.status == 'declined'
+            && changed().hasOnly(reviewFields())
+            && hasReason()
+            && loggedReview('decline_errand'))
+          // remove a live errand after a report
+          || (resource.data.status in ['posted', 'accepted', 'in_progress', 'awaiting_delivery', 'disputed']
+            && request.resource.data.status == 'removed'
+            && changed().hasOnly(reviewFields())
+            && hasReason()
+            && loggedReview('remove_errand'))
+          // archive any record (Data tab)
+          || (changed().hasOnly(['archived', 'details', 'requesterId', 'runnerId'])
+            && request.resource.data.archived == true)
+          // everything else admins already did (disputes, hours, legacy
+          // editor), as long as it does not move an errand into or out of
+          // a review state or forge review fields
+          || (!(resource.data.status in hidden())
+            && !(request.resource.data.status in hidden())
+            && !changed().hasAny(['reviewedBy', 'reviewedAt', 'reviewLogId', 'reviewNote'])));
+      }
+
+      allow update: if adminUpdate()
         // runner accepts an open errand (first one wins; runnerId must be null)
         || (verified()
             && resource.data.status == 'posted' && resource.data.runnerId == null
@@ -180,22 +294,26 @@ service cloud.firestore {
             && request.resource.data.spendLimit is int
             && request.resource.data.spendLimit
                  >= resource.data.get('spendLimit', resource.data.itemCost))
-        // requester pays
+        // requester pays: only together with the transaction record, and
+        // "paid" (hours to validate) only when points actually moved
         || (signedIn()
             && resource.data.requesterId == request.auth.uid
             && resource.data.status == 'handed_off'
-            && request.resource.data.status in ['paid', 'fulfilled']
-            && changed().hasOnly(['status']))
+            && changed().hasOnly(['status'])
+            && existsAfter(/databases/$(database)/documents/transactions/$(id))
+            && request.resource.data.status ==
+                 (getAfter(/databases/$(database)/documents/transactions/$(id)).data.pointsToRunner > 0
+                    ? 'paid' : 'fulfilled'))
         // runner submits service hours
         || (signedIn()
             && resource.data.runnerId == request.auth.uid
             && resource.data.status == 'paid'
             && request.resource.data.status == 'hours_pending'
             && changed().hasOnly(['status']))
-        // requester cancels while still pending
+        // requester cancels while awaiting approval or still open
         || (signedIn()
             && resource.data.requesterId == request.auth.uid
-            && resource.data.status == 'posted'
+            && resource.data.status in ['pending', 'posted']
             && request.resource.data.status == 'cancelled'
             && changed().hasOnly(['status', 'cancelReason']))
         // either party raises a dispute
@@ -266,9 +384,34 @@ service cloud.firestore {
         && (resource.data.requesterId == request.auth.uid
             || resource.data.runnerId == request.auth.uid
             || isAdmin());
+      // The payment record must match the completed errand: the runner, the
+      // reward, the amount actually spent, and points / hours derived from
+      // the chosen payment methods. Points paid must really leave the
+      // requester's balance in the same write.
+      function tx() { return request.resource.data; }
+      function err() { return errandDoc(id); }
+      function spent() {
+        return err().get('actualCost', null) == null
+          ? err().itemCost : err().actualCost;
+      }
+      function pts() {
+        return (tx().itemPayMethod == 'points' ? tx().itemCost : 0)
+          + (tx().feePayMethod == 'points' ? tx().serviceFee : 0);
+      }
       allow create: if signedIn()
-        && request.resource.data.requesterId == request.auth.uid
-        && request.resource.data.errandId == id;
+        && tx().requesterId == request.auth.uid
+        && tx().errandId == id
+        && err().requesterId == request.auth.uid
+        && err().status == 'handed_off'
+        && tx().runnerId == err().runnerId
+        && tx().serviceFee == err().serviceFee
+        && tx().itemCost == spent()
+        && tx().itemPayMethod in ['cash', 'points']
+        && tx().feePayMethod in ['cash', 'points']
+        && tx().pointsToRunner == pts()
+        && tx().hoursEarned == float(pts()) / 100.0
+        && getAfter(/databases/$(database)/documents/students/$(request.auth.uid)).data.points
+             == studentDoc(request.auth.uid).points - pts();
       allow update, delete: if isAdmin();
     }
 
@@ -282,6 +425,13 @@ service cloud.firestore {
 
     // In-app notifications.
     match /notifications/{nid} {
+      // Students may only notify the other party of an errand they are part
+      // of, so nobody can send fake "account suspended" style messages.
+      // Admins notify anyone (approvals, moderation, verification).
+      function party(uid) {
+        return uid in [errandDoc(request.resource.data.errandId).requesterId,
+                       errandDoc(request.resource.data.errandId).runnerId];
+      }
       allow read: if signedIn() && resource.data.toUid == request.auth.uid;
       allow create: if signedIn()
         && request.resource.data.fromUid == request.auth.uid
@@ -289,7 +439,14 @@ service cloud.firestore {
         && request.resource.data.title is string
         && request.resource.data.title.size() <= 120
         && request.resource.data.body is string
-        && request.resource.data.body.size() <= 500;
+        && request.resource.data.body.size() <= 500
+        && (isAdmin()
+            || (request.resource.data.errandId is string
+                && party(request.auth.uid)
+                && party(request.resource.data.toUid)
+                && request.resource.data.type in ['accepted', 'started', 'receipt',
+                     'delivered', 'completed', 'payment', 'dispute', 'message',
+                     'system']));
       allow update: if signedIn() && resource.data.toUid == request.auth.uid
         && changed().hasOnly(['read']);
       allow delete: if signedIn() && resource.data.toUid == request.auth.uid;
@@ -395,6 +552,15 @@ service cloud.firestore {
 
     // User reports and disputes. Only the reporter and admins can read.
     match /reports/{rid} {
+      // Errand reports: verified students only, one per student per errand
+      // (fixed id + create-only), about a real errand that is not their own.
+      function errandReport() {
+        return verified()
+          && rid == 'errand_' + request.resource.data.errandId + '_' + request.auth.uid
+          && exists(/databases/$(database)/documents/errands/$(request.resource.data.errandId))
+          && errandDoc(request.resource.data.errandId).requesterId != request.auth.uid
+          && request.resource.data.reportedId == errandDoc(request.resource.data.errandId).requesterId;
+      }
       allow read: if signedIn()
         && (resource.data.reporterId == request.auth.uid || isAdmin());
       allow create: if signedIn()
@@ -402,8 +568,45 @@ service cloud.firestore {
         && request.resource.data.status == 'open'
         && request.resource.data.reason is string
         && request.resource.data.details is string
-        && request.resource.data.details.size() <= 2000;
+        && request.resource.data.details.size() <= 2000
+        && !request.resource.data.keys().hasAny(['reviewedBy', 'actionTaken'])
+        && request.resource.data.get('resolution', '') == ''
+        && (request.resource.data.type != 'errand' || errandReport());
+      // Only admins review reports; nobody else can change or delete one.
       allow update, delete: if isAdmin();
+    }
+
+    // Account activity (sign-ins, password changes, sign-outs). Each user
+    // records their own; immutable; visible to that user and to admins so
+    // unfamiliar sign-ins can be spotted.
+    match /activity/{aid} {
+      allow read: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'type', 'role', 'platform', 'at'])
+        && request.resource.data.type in ['sign_in', 'sign_out', 'password_change',
+                                          'profile_update']
+        && request.resource.data.role in ['student', 'admin']
+        && request.resource.data.platform is string
+        && request.resource.data.platform.size() <= 20
+        && request.resource.data.at is int;
+      allow update, delete: if false;
+    }
+
+    // Audit log of every admin decision. Written only by the admin it
+    // names, readable only by admins, never edited or deleted.
+    match /adminLogs/{lid} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.adminId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['adminId', 'action', 'targetType', 'targetId', 'reason', 'reportId', 'at'])
+        && request.resource.data.action is string
+        && request.resource.data.targetId is string
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() <= 500
+        && request.resource.data.at is int;
+      allow update, delete: if false;
     }
   }
 }

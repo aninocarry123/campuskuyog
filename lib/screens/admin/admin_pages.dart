@@ -18,7 +18,9 @@ import '../../widgets/admin_table.dart';
 import '../../widgets/common.dart';
 import '../../widgets/errand_widgets.dart';
 import '../errands/errand_actions.dart';
+import '../student/settings_screens.dart' show ChangePasswordScreen;
 import 'admin_tabs.dart';
+import 'moderation_actions.dart';
 import 'student_trace_screen.dart';
 
 /// Page wrapper: scrollable, padded, width-limited.
@@ -82,12 +84,14 @@ class AdminDashboardPage extends StatelessWidget {
   final AdminData data;
   final int pendingVerifications;
   final int openReports;
+  final int pendingErrands;
   final ValueChanged<int> onNavigate;
   const AdminDashboardPage({
     super.key,
     required this.data,
     required this.pendingVerifications,
     required this.openReports,
+    this.pendingErrands = 0,
     required this.onNavigate,
   });
 
@@ -117,6 +121,14 @@ class AdminDashboardPage extends StatelessWidget {
           minItemWidth: 240,
           spacing: 16,
           children: [
+            DashStatCard(
+              icon: Icons.fact_check_outlined,
+              value: '$pendingErrands',
+              label: 'Errand requests to approve',
+              color: AppColors.accentDark,
+              hint: pendingErrands > 0 ? 'Review now' : null,
+              onTap: () => onNavigate(3),
+            ),
             DashStatCard(
               icon: Icons.groups_rounded,
               value: '${students.length}',
@@ -188,6 +200,12 @@ class AdminDashboardPage extends StatelessWidget {
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 8),
+                  _QueueRow(
+                    Icons.fact_check_outlined,
+                    'Errand requests to approve',
+                    pendingErrands,
+                    () => onNavigate(3),
+                  ),
                   _QueueRow(
                     Icons.badge_outlined,
                     'Student IDs to verify',
@@ -315,25 +333,9 @@ class UserManagementPage extends StatelessWidget {
   final AdminData data;
   const UserManagementPage({super.key, required this.data});
 
-  Future<void> _suspend(BuildContext context, StudentModel s) async {
-    final on = !s.suspended;
-    final ok = await confirmDialog(
-      context,
-      title: on ? 'Suspend this account?' : 'Reactivate this account?',
-      message: on
-          ? 'Student ${s.studentId} will not be able to post or accept errands '
-                'until reactivated.'
-          : 'Student ${s.studentId} will regain access.',
-      confirm: on ? 'Suspend' : 'Reactivate',
-      danger: on,
-    );
-    if (!ok || !context.mounted) return;
-    await _guard(
-      context,
-      () => FirestoreService.instance.setSuspended(s.uid, on),
-      on ? 'Account suspended.' : 'Account reactivated.',
-    );
-  }
+  Future<void> _suspend(BuildContext context, StudentModel s) => s.suspended
+      ? reactivateFlow(context, data, s.uid)
+      : suspendFlow(context, data, s.uid);
 
   void _trace(BuildContext context, StudentModel s) => Navigator.push(
     context,
@@ -685,26 +687,85 @@ class ErrandManagementPage extends StatelessWidget {
     );
   }
 
-  Widget _menu(BuildContext context, ErrandModel e) => PopupMenuButton<String>(
-    tooltip: 'Actions',
-    onSelected: (v) {
-      if (v == 'view') openErrand(context, e.id);
-      if (v == 'cancel') _forceCancel(context, e);
-      if (v == 'delete') _delete(context, e);
-    },
-    itemBuilder: (_) => [
-      const PopupMenuItem(value: 'view', child: Text('View details')),
-      if (!AppConstants.finishedStatuses.contains(e.status))
-        const PopupMenuItem(value: 'cancel', child: Text('Force cancel')),
-      const PopupMenuItem(value: 'delete', child: Text('Delete record')),
-    ],
-  );
+  Widget _menu(BuildContext context, ErrandModel e) {
+    final hidden = AppConstants.hiddenStatuses.contains(e.status);
+    return PopupMenuButton<String>(
+      tooltip: 'Actions',
+      onSelected: (v) {
+        if (v == 'view') openErrand(context, e.id);
+        if (v == 'approve') approveErrandFlow(context, e);
+        if (v == 'reject') declineErrandFlow(context, e);
+        if (v == 'remove') removeErrandFlow(context, e);
+        if (v == 'cancel') _forceCancel(context, e);
+        if (v == 'delete') _delete(context, e);
+      },
+      itemBuilder: (_) => [
+        const PopupMenuItem(value: 'view', child: Text('View details')),
+        if (e.isPendingReview) ...[
+          const PopupMenuItem(value: 'approve', child: Text('Approve')),
+          const PopupMenuItem(value: 'reject', child: Text('Reject')),
+        ],
+        if (FirestoreService.removableStatuses.contains(e.status))
+          const PopupMenuItem(value: 'remove', child: Text('Remove errand')),
+        if (!hidden && !AppConstants.finishedStatuses.contains(e.status))
+          const PopupMenuItem(value: 'cancel', child: Text('Force cancel')),
+        const PopupMenuItem(value: 'delete', child: Text('Delete record')),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final list = data.errands.where((e) => !e.archived).toList();
+    final pending = data.pendingReview;
+    final reported = data.openErrandReports;
     return AdminPage(
       children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Pending errand requests',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              ),
+            ),
+            Pill(
+              '${pending.length} waiting',
+              pending.isEmpty ? AppColors.success : AppColors.accentDark,
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Runners only see an errand after it is approved here. Oldest '
+          'requests are listed first.',
+          style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+        ),
+        const SizedBox(height: 14),
+        if (pending.isEmpty)
+          const CardBox(
+            child: EmptyState(
+              icon: Icons.task_alt_rounded,
+              title: 'All caught up',
+              message: 'New errand requests will appear here for approval.',
+            ),
+          )
+        else
+          ResponsiveGrid(
+            minItemWidth: 380,
+            maxColumns: 3,
+            runSpacing: 0,
+            children: [
+              for (final e in pending)
+                PendingErrandCard(
+                  errand: e,
+                  data: data,
+                  onOpen: () => openErrand(context, e.id),
+                ),
+            ],
+          ),
+        const SizedBox(height: 20),
+        const SectionLabel('All errands'),
         AdminTable<ErrandModel>(
           items: list,
           searchHint: 'Search number, title, location or Student ID',
@@ -717,7 +778,11 @@ class ErrandManagementPage extends StatelessWidget {
               data.sid(e.runnerId).contains(q),
           filters: [
             ('All', (e) => true),
-            ('Pending', (e) => e.status == AppConstants.statusPosted),
+            ('Pending', (e) => e.isPendingReview),
+            ('Approved', (e) => e.status == AppConstants.statusPosted),
+            ('Rejected', (e) => e.status == AppConstants.statusDeclined),
+            ('Reported', (e) => reported.containsKey(e.id)),
+            ('Removed', (e) => e.status == AppConstants.statusRemoved),
             ('Active', (e) => e.isRunning),
             ('Completed', (e) => e.isCompleted),
             ('Cancelled', (e) => e.status == AppConstants.statusCancelled),
@@ -740,7 +805,27 @@ class ErrandManagementPage extends StatelessWidget {
             DataCell(
               SizedBox(
                 width: 220,
-                child: _cellText('${e.number} · ${e.displayTitle}', bold: true),
+                child: Row(
+                  children: [
+                    if (reported.containsKey(e.id)) ...[
+                      Tooltip(
+                        message: '${reported[e.id]!.length} open report(s)',
+                        child: const Icon(
+                          Icons.flag_rounded,
+                          size: 16,
+                          color: AppColors.danger,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: _cellText(
+                        '${e.number} · ${e.displayTitle}',
+                        bold: true,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             DataCell(_cellText(categoryShort(e.category))),
@@ -892,31 +977,6 @@ class ReportsPage extends StatelessWidget {
   final AdminData data;
   const ReportsPage({super.key, required this.data});
 
-  Future<void> _resolve(
-    BuildContext context,
-    ReportModel r,
-    String status,
-  ) async {
-    final note = await promptText(
-      context,
-      title: status == 'resolved' ? 'Resolve report' : 'Dismiss report',
-      hint: 'Resolution notes (visible to the reporter)',
-      confirm: status == 'resolved' ? 'Resolve' : 'Dismiss',
-    );
-    if (note == null || !context.mounted) return;
-    await _guard(context, () async {
-      await SocialService.instance.resolveReport(r.id, status, note);
-      await SocialService.instance.notify(
-        toUid: r.reporterId,
-        fromUid: AuthService.instance.currentUser!.uid,
-        type: 'system',
-        title: 'Your report was reviewed',
-        body: note,
-        errandId: r.errandId,
-      );
-    }, 'Report updated.');
-  }
-
   Future<void> _settleDispute(
     BuildContext context,
     ErrandModel e,
@@ -938,154 +998,205 @@ class ReportsPage extends StatelessWidget {
     );
   }
 
-  Future<void> _suspend(BuildContext context, String uid) async {
+  static String _typeLabel(ReportModel r) => switch (r.type) {
+    'dispute' => 'Dispute',
+    'errand' => 'Errand report',
+    'security' => 'Security concern',
+    _ => 'User report',
+  };
+
+  static Color _typeColor(ReportModel r) => switch (r.type) {
+    'dispute' => AppColors.danger,
+    'security' => AppColors.purple,
+    'errand' => AppColors.accentDark,
+    _ => AppColors.warning,
+  };
+
+  static String _statusLabel(String s) => switch (s) {
+    AppConstants.reportUnderReview => 'Under review',
+    AppConstants.reportResolved => 'Resolved',
+    AppConstants.reportDismissed => 'Dismissed',
+    _ => 'Open',
+  };
+
+  static Color _statusColor(String s) => switch (s) {
+    AppConstants.reportUnderReview => AppColors.info,
+    AppConstants.reportResolved => AppColors.success,
+    AppConstants.reportDismissed => AppColors.textMuted,
+    _ => AppColors.warning,
+  };
+
+  String _who(String? uid) {
     final s = data.students[uid];
-    if (s == null) return;
-    final ok = await confirmDialog(
-      context,
-      title: 'Suspend ${s.studentId}?',
-      message: 'They will not be able to post or accept errands.',
-      confirm: 'Suspend',
-      danger: true,
-    );
-    if (!ok || !context.mounted) return;
-    await _guard(
-      context,
-      () => FirestoreService.instance.setSuspended(uid, true),
-      'Account suspended.',
-    );
+    return s == null ? 'Unknown' : '${s.fullName} (${s.studentId})';
   }
 
   @override
-  Widget build(BuildContext context) => StreamBuilder<List<ReportModel>>(
-    stream: SocialService.instance.watchAllReports(),
-    builder: (context, snap) {
-      if (snap.hasError) return AdminPage(children: [ErrorState(snap.error!)]);
-      if (!snap.hasData) return const Loading();
-      final byId = {for (final e in data.errands) e.id: e};
-      return AdminPage(
-        subtitle:
-            'Review evidence (receipt, timeline, chat) from the errand details '
-            'before resolving.',
-        children: [
-          AdminTable<ReportModel>(
-            items: snap.data!,
-            pageSize: 8,
-            searchHint: 'Search reason or Student ID',
-            search: (r, q) =>
-                r.reason.toLowerCase().contains(q) ||
-                r.details.toLowerCase().contains(q) ||
-                data.sid(r.reporterId).contains(q) ||
-                data.sid(r.reportedId).contains(q),
-            filters: [
-              ('Open', (r) => r.isOpen),
-              ('Disputes', (r) => r.type == 'dispute'),
-              ('Resolved', (r) => !r.isOpen),
-              ('All', (r) => true),
-            ],
-            columns: const [
-              'Type',
-              'Reason',
-              'Reporter',
-              'Reported',
-              'Errand',
-              'Status',
-              'Filed',
-            ],
-            onTap: (r) => _showReport(context, r, byId[r.errandId]),
-            cells: (r) => [
-              DataCell(
-                Pill(
-                  r.type == 'dispute' ? 'Dispute' : 'Report',
-                  r.type == 'dispute' ? AppColors.danger : AppColors.warning,
+  Widget build(BuildContext context) {
+    final byId = {for (final e in data.errands) e.id: e};
+    final reports = [...data.reports]
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return AdminPage(
+      subtitle:
+          'Reports never suspend anyone automatically. Review the errand '
+          '(receipt, timeline, chat) before taking action. Every decision is '
+          'recorded in the audit log.',
+      children: [
+        AdminTable<ReportModel>(
+          items: reports,
+          pageSize: 8,
+          searchHint: 'Search reason or Student ID',
+          search: (r, q) =>
+              r.reason.toLowerCase().contains(q) ||
+              r.details.toLowerCase().contains(q) ||
+              data.sid(r.reporterId).contains(q) ||
+              data.sid(r.reportedId).contains(q) ||
+              (byId[r.errandId]?.number.toLowerCase().contains(q) ?? false),
+          filters: [
+            ('Needs action', (r) => r.needsAction),
+            ('Errand reports', (r) => r.isErrandReport),
+            ('Security', (r) => r.type == AppConstants.reportTypeSecurity),
+            ('Under review', (r) => r.isUnderReview),
+            ('Disputes', (r) => r.type == 'dispute'),
+            ('Closed', (r) => !r.needsAction),
+            ('All', (r) => true),
+          ],
+          columns: const [
+            'Type',
+            'Reason',
+            'Reporter',
+            'Reported',
+            'Errand',
+            'Status',
+            'Filed',
+          ],
+          onTap: (r) => _showReport(context, r, byId[r.errandId]),
+          cells: (r) => [
+            DataCell(Pill(_typeLabel(r), _typeColor(r))),
+            DataCell(
+              SizedBox(width: 200, child: _cellText(r.reason, bold: true)),
+            ),
+            DataCell(_cellText(data.sid(r.reporterId))),
+            DataCell(_cellText(data.sid(r.reportedId))),
+            DataCell(_cellText(byId[r.errandId]?.number ?? '—')),
+            DataCell(Pill(_statusLabel(r.status), _statusColor(r.status))),
+            DataCell(_cellText(fmtDateTime(r.createdAt))),
+          ],
+          card: (context, r) => CardBox(
+            onTap: () => _showReport(context, r, byId[r.errandId]),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Pill(_typeLabel(r), _typeColor(r)),
+                    Pill(_statusLabel(r.status), _statusColor(r.status)),
+                    Text(
+                      timeAgo(r.createdAt),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              DataCell(
-                SizedBox(width: 200, child: _cellText(r.reason, bold: true)),
-              ),
-              DataCell(_cellText(data.sid(r.reporterId))),
-              DataCell(_cellText(data.sid(r.reportedId))),
-              DataCell(_cellText(byId[r.errandId]?.number ?? '—')),
-              DataCell(
-                Pill(
-                  r.status,
-                  r.isOpen ? AppColors.warning : AppColors.success,
+                const SizedBox(height: 8),
+                Text(
+                  '${byId[r.errandId]?.number ?? ''}${byId[r.errandId] == null ? '' : ' · '}${r.reason}',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
-              ),
-              DataCell(_cellText(fmtDateTime(r.createdAt))),
-            ],
-            card: (context, r) => CardBox(
-              onTap: () => _showReport(context, r, byId[r.errandId]),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Pill(
-                        r.type == 'dispute' ? 'Dispute' : 'Report',
-                        AppColors.danger,
-                      ),
-                      const SizedBox(width: 8),
-                      Pill(
-                        r.status,
-                        r.isOpen ? AppColors.warning : AppColors.success,
-                      ),
-                      const Spacer(),
-                      Text(
-                        timeAgo(r.createdAt),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    r.reason,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  Text(
-                    r.details,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ],
-              ),
+                Text(
+                  r.details,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ],
             ),
           ),
-        ],
-      );
-    },
-  );
+        ),
+      ],
+    );
+  }
 
   void _showReport(BuildContext context, ReportModel r, ErrandModel? e) {
+    final requester = e?.requesterId ?? r.reportedId;
+    final runner = e?.runnerId;
+    bool canSuspend(String? uid) =>
+        uid != null &&
+        uid.isNotEmpty &&
+        !(data.students[uid]?.suspended ?? true);
+
+    // Each action closes this dialog first, then runs its own confirmation.
+    Widget action(
+      BuildContext c,
+      String label,
+      IconData icon,
+      VoidCallback run, {
+      bool danger = false,
+    }) => OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: danger ? AppColors.danger : AppColors.primary,
+        side: BorderSide(
+          color: danger ? AppColors.danger : AppColors.border,
+        ),
+      ),
+      onPressed: () {
+        Navigator.pop(c);
+        run();
+      },
+      icon: Icon(icon, size: 18),
+      label: Text(label),
+    );
+
     showDialog<void>(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text(
-          r.type == 'dispute' ? 'Dispute' : 'Report',
-          style: const TextStyle(fontWeight: FontWeight.w800),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                _typeLabel(r),
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+            Pill(_statusLabel(r.status), _statusColor(r.status)),
+          ],
         ),
         content: SizedBox(
-          width: 480,
+          width: 520,
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                KeyValueRow('Reason', r.reason),
-                KeyValueRow('Reporter', data.label(r.reporterId)),
-                KeyValueRow('Reported', data.label(r.reportedId)),
+                KeyValueRow('Reason', r.reason, bold: true),
+                KeyValueRow('Reporter', _who(r.reporterId)),
+                KeyValueRow(
+                  r.isErrandReport ? 'Requester' : 'Reported',
+                  _who(r.reportedId),
+                ),
+                if (runner != null) KeyValueRow('Runner', _who(runner)),
                 KeyValueRow('Filed', fmtDateTime(r.createdAt)),
-                KeyValueRow('Status', r.status),
+                if (r.reviewedBy != null)
+                  KeyValueRow(
+                    'Handled by',
+                    r.reviewedBy == AuthService.instance.currentUser?.uid
+                        ? 'You'
+                        : 'Another administrator',
+                  ),
                 const Divider(),
-                Text(r.details),
+                Text(
+                  r.details.isEmpty ? 'No additional details.' : r.details,
+                  style: const TextStyle(height: 1.4),
+                ),
                 if (r.resolution.isNotEmpty) ...[
                   const Divider(),
                   Text(
-                    'Resolution: ${r.resolution}',
+                    'Outcome: ${r.resolution}',
                     style: const TextStyle(color: AppColors.success),
                   ),
                 ],
@@ -1099,58 +1210,106 @@ class ReportsPage extends StatelessWidget {
                       openErrand(context, e.id);
                     },
                   ),
-                ],
+                ] else if (r.errandId != null)
+                  InfoBox.text('The reported errand was deleted.'),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (r.isOpen)
+                      action(
+                        c,
+                        'Mark under review',
+                        Icons.manage_search_rounded,
+                        () => markUnderReviewFlow(context, r),
+                      ),
+                    if (e != null &&
+                        FirestoreService.removableStatuses.contains(e.status))
+                      action(
+                        c,
+                        'Remove errand',
+                        Icons.delete_outline_rounded,
+                        () => removeErrandFlow(context, e, report: r),
+                        danger: true,
+                      ),
+                    if (canSuspend(requester))
+                      action(
+                        c,
+                        e != null ? 'Suspend requester' : 'Suspend reported user',
+                        Icons.block_rounded,
+                        () => suspendFlow(
+                          context,
+                          data,
+                          requester,
+                          role: e != null ? 'requester' : 'student',
+                          report: r,
+                        ),
+                        danger: true,
+                      ),
+                    if (canSuspend(runner) && runner != r.reporterId)
+                      action(
+                        c,
+                        'Suspend runner',
+                        Icons.block_rounded,
+                        () => suspendFlow(
+                          context,
+                          data,
+                          runner!,
+                          role: 'runner',
+                          report: r,
+                        ),
+                        danger: true,
+                      ),
+                    if (e != null && e.status == AppConstants.statusDisputed) ...[
+                      action(
+                        c,
+                        'Cancel errand',
+                        Icons.cancel_outlined,
+                        () => _settleDispute(
+                          context,
+                          e,
+                          AppConstants.statusCancelled,
+                        ),
+                      ),
+                      action(
+                        c,
+                        'Mark completed',
+                        Icons.task_alt_rounded,
+                        () => _settleDispute(
+                          context,
+                          e,
+                          AppConstants.statusHandedOff,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ],
             ),
           ),
         ),
         actions: [
-          if (e != null && e.status == AppConstants.statusDisputed) ...[
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Close'),
+          ),
+          if (r.needsAction) ...[
             TextButton(
               onPressed: () {
                 Navigator.pop(c);
-                _settleDispute(context, e, AppConstants.statusCancelled);
-              },
-              child: const Text('Cancel errand'),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.pop(c);
-                _settleDispute(context, e, AppConstants.statusHandedOff);
-              },
-              child: const Text('Mark completed'),
-            ),
-          ],
-          if (r.reportedId.isNotEmpty &&
-              !(data.students[r.reportedId]?.suspended ?? true))
-            TextButton(
-              style: TextButton.styleFrom(foregroundColor: AppColors.danger),
-              onPressed: () {
-                Navigator.pop(c);
-                _suspend(context, r.reportedId);
-              },
-              child: const Text('Suspend reported'),
-            ),
-          if (r.isOpen) ...[
-            TextButton(
-              onPressed: () {
-                Navigator.pop(c);
-                _resolve(context, r, 'dismissed');
+                dismissReportFlow(context, r);
               },
               child: const Text('Dismiss'),
             ),
             FilledButton(
               onPressed: () {
                 Navigator.pop(c);
-                _resolve(context, r, 'resolved');
+                resolveReportFlow(context, r);
               },
               child: const Text('Resolve'),
             ),
-          ] else
-            TextButton(
-              onPressed: () => Navigator.pop(c),
-              child: const Text('Close'),
-            ),
+          ],
         ],
       ),
     );
@@ -1509,6 +1668,31 @@ class _BarCard extends StatelessWidget {
 class SystemSettingsPage extends StatelessWidget {
   final AdminData data;
   const SystemSettingsPage({super.key, required this.data});
+
+  Future<void> _revoke(BuildContext context, Map<String, dynamic> a) async {
+    final reason = await promptText(
+      context,
+      title: 'Revoke admin access?',
+      message:
+          '${a['fullName'] ?? a['email'] ?? 'This administrator'} will lose '
+          'access to the admin console immediately. Their login remains but '
+          'opens no admin screens.',
+      hint: 'Reason (e.g. term ended, left the office)',
+      confirm: 'Revoke access',
+      danger: true,
+    );
+    if (reason == null || !context.mounted) return;
+    await _guard(
+      context,
+      () => FirestoreService.instance.revokeAdmin(
+        '${a['uid']}',
+        adminId: data.adminUid,
+        reason: reason,
+      ),
+      'Admin access revoked.',
+    );
+  }
+
   @override
   Widget build(BuildContext context) => AdminPage(
     children: [
@@ -1532,10 +1716,91 @@ class SystemSettingsPage extends StatelessWidget {
                   'Email',
                   AuthService.instance.currentUser?.email ?? '—',
                 ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const ChangePasswordScreen(role: 'admin'),
+                    ),
+                  ),
+                  icon: const Icon(Icons.lock_outline_rounded),
+                  label: const Text('Change password'),
+                ),
               ],
             ),
           );
         },
+      ),
+      StreamBuilder<List<Map<String, dynamic>>>(
+        stream: FirestoreService.instance.watchAdmins(),
+        builder: (context, snap) {
+          final admins = snap.data ?? const [];
+          return CardBox(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Administrators',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Remove access as soon as someone leaves USG/OSA. You cannot '
+                  'revoke yourself, so one admin always remains.',
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+                ),
+                if (snap.hasError) ErrorState(snap.error!),
+                for (final a in admins)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.admin_panel_settings_outlined),
+                    title: Text('${a['fullName'] ?? 'Admin'}'),
+                    subtitle: Text(
+                      '${a['office'] ?? ''} · ${a['email'] ?? ''}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: a['uid'] == data.adminUid
+                        ? const Pill('You', AppColors.primary)
+                        : TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppColors.danger,
+                            ),
+                            onPressed: () => _revoke(context, a),
+                            child: const Text('Revoke'),
+                          ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+      _RosterCard(data: data),
+      const CardBox(
+        padding: EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Backup & recovery',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+            ),
+            SizedBox(height: 8),
+            Text(
+              'The Spark plan has no automatic Firestore backups, so the '
+              'responsible administrator runs one weekly from the project '
+              'folder:\n'
+              '  python tool/firestore_backup.py backup\n'
+              'Backups are saved under backups/ (kept off GitHub). To restore '
+              'after data loss:\n'
+              '  python tool/firestore_backup.py restore backups/<file>.json\n'
+              'Store copies somewhere safe (e.g. the office Google Drive); '
+              'they contain personal data.',
+              style: TextStyle(height: 1.45),
+            ),
+          ],
+        ),
       ),
       const CardBox(
         padding: EdgeInsets.all(18),
@@ -1547,6 +1812,7 @@ class SystemSettingsPage extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
             ),
             SizedBox(height: 8),
+            KeyValueRow('New errands', 'Need admin approval'),
             KeyValueRow('Hand-off code validity', '10 minutes, single use'),
             KeyValueRow('Minimum / maximum reward', '₱10 / ₱500'),
             KeyValueRow('Points per recognition hour', '100'),
@@ -1558,5 +1824,132 @@ class SystemSettingsPage extends StatelessWidget {
       const SectionLabel('Data management'),
       SizedBox(height: 720, child: AdminDatabase(data: data)),
     ],
+  );
+}
+
+/// Official Student ID roster: import IDs and require them at registration.
+class _RosterCard extends StatefulWidget {
+  final AdminData data;
+  const _RosterCard({required this.data});
+  @override
+  State<_RosterCard> createState() => _RosterCardState();
+}
+
+class _RosterCardState extends State<_RosterCard> {
+  final _ids = TextEditingController();
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _ids.dispose();
+    super.dispose();
+  }
+
+  Future<void> _import() async {
+    if (_ids.text.trim().isEmpty) {
+      showMsg(context, 'Paste at least one Student ID.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final r = await FirestoreService.instance.importRoster(
+        _ids.text,
+        adminId: widget.data.adminUid,
+      );
+      if (!mounted) return;
+      _ids.clear();
+      showMsg(
+        context,
+        'Added ${r.added} Student ID${r.added == 1 ? '' : 's'}.'
+        '${r.invalid.isEmpty ? '' : ' Skipped ${r.invalid.length} invalid line(s): ${r.invalid.take(3).join(', ')}'}',
+      );
+    } catch (e) {
+      if (mounted) showMsg(context, errText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _toggle(bool on, int count) async {
+    if (on && count == 0) {
+      showMsg(context, 'Import the roster first, or nobody could register.');
+      return;
+    }
+    final ok = await confirmDialog(
+      context,
+      title: on ? 'Require the roster?' : 'Stop requiring the roster?',
+      message: on
+          ? 'Only Student IDs on the roster ($count) will be able to register. '
+                'Existing accounts are not affected.'
+          : 'Any 10-digit Student ID will be able to register again (ID photo '
+                'verification still applies).',
+      confirm: on ? 'Require roster' : 'Turn off',
+    );
+    if (!ok || !mounted) return;
+    await _guard(
+      context,
+      () => FirestoreService.instance.setRosterRequired(
+        on,
+        adminId: widget.data.adminUid,
+      ),
+      on ? 'Roster check is on.' : 'Roster check is off.',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<int>(
+    stream: FirestoreService.instance.watchRosterCount(),
+    builder: (context, cSnap) => StreamBuilder<bool>(
+      stream: FirestoreService.instance.watchRosterRequired(),
+      builder: (context, rSnap) {
+        final count = cSnap.data ?? 0;
+        final on = rSnap.data ?? false;
+        return CardBox(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Student ID roster',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '$count Student IDs on file. When required, only these IDs can '
+                'register; others are told to contact USG/OSA.',
+                style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Require roster at registration'),
+                value: on,
+                onChanged: (v) => _toggle(v, count),
+              ),
+              TextField(
+                controller: _ids,
+                minLines: 3,
+                maxLines: 8,
+                decoration: const InputDecoration(
+                  labelText: 'Add Student IDs',
+                  hintText:
+                      'One per line: 2024123456, Full Name, Program (name and '
+                      'program optional). Paste from the registrar\'s list.',
+                  alignLabelWithHint: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.icon(
+                  onPressed: _busy ? null : _import,
+                  icon: const Icon(Icons.upload_rounded),
+                  label: Text(_busy ? 'Importing…' : 'Import IDs'),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
   );
 }

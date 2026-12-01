@@ -7,7 +7,8 @@
  *  - sendPushForNotification: delivers each in-app notification as a phone /
  *    browser push to the recipient's registered devices.
  *  - notifyRunnersOfNewErrand: pushes "new errand nearby" to available,
- *    verified runners when an errand is posted.
+ *    verified runners when an admin approves an errand (pending -> posted).
+ *    Errands awaiting approval never reach runners.
  *  - dailyCleanup: auto-cancels errands nobody accepted before the deadline,
  *    expires ID photos that were never reviewed (data minimization) and
  *    prunes old read notifications.
@@ -17,7 +18,10 @@
 const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
-const { onDocumentCreated } = require('firebase-functions/v2/firestore');
+const {
+  onDocumentCreated,
+  onDocumentWritten,
+} = require('firebase-functions/v2/firestore');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { setGlobalOptions, logger } = require('firebase-functions/v2');
 
@@ -103,11 +107,14 @@ exports.sendPushForNotification = onDocumentCreated(
   },
 );
 
-exports.notifyRunnersOfNewErrand = onDocumentCreated(
+exports.notifyRunnersOfNewErrand = onDocumentWritten(
   'errands/{id}',
   async (event) => {
-    const e = event.data && event.data.data();
+    // Only when the errand becomes open to runners (admin approval).
+    const before = event.data && event.data.before && event.data.before.data();
+    const e = event.data && event.data.after && event.data.after.data();
     if (!e || e.status !== 'posted') return;
+    if (before && before.status === 'posted') return;
 
     const runners = await db
       .collection('students')

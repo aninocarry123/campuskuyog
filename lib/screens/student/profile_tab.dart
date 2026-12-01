@@ -191,6 +191,12 @@ class ProfileTab extends StatelessWidget {
                     () => _push(context, const ChangePasswordScreen()),
                   ),
                   _Item(
+                    Icons.shield_outlined,
+                    'Security & privacy',
+                    'Sign-in history, safety tips, report a concern',
+                    () => _push(context, SecurityPrivacyScreen(uid: s.uid)),
+                  ),
+                  _Item(
                     Icons.help_outline_rounded,
                     'How CampusKuyog works',
                     'Step-by-step guide',

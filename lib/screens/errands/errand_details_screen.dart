@@ -122,6 +122,26 @@ class _Details extends StatelessWidget {
     final out = <Widget>[];
 
     if (_isRequester) {
+      if (s == AppConstants.statusPendingReview) {
+        out.add(
+          InfoBox.text(
+            'Your errand request has been submitted and is waiting for admin '
+            'approval. Runners will see it once USG/OSA approves it.',
+            icon: Icons.fact_check_outlined,
+          ),
+        );
+        out.add(_CancelButton(errand: e));
+      }
+      if (s == AppConstants.statusDeclined) {
+        out.add(
+          InfoBox.text(
+            'USG/OSA did not approve this request'
+            '${e.reviewNote.isEmpty ? '.' : ': ${e.reviewNote}'} '
+            'You can post a corrected request anytime.',
+            tone: InfoTone.danger,
+          ),
+        );
+      }
       if (s == AppConstants.statusPosted) {
         out.add(
           InfoBox.text(
@@ -175,6 +195,32 @@ class _Details extends StatelessWidget {
       if (s == AppConstants.statusPaid) out.add(LogHoursPanel(errand: e));
     }
 
+    if (s == AppConstants.statusRemoved && (_isRequester || _isRunner)) {
+      out.add(
+        InfoBox.text(
+          'Removed by USG/OSA'
+          '${e.reviewNote.isEmpty ? '.' : ': ${e.reviewNote}'}',
+          tone: InfoTone.danger,
+        ),
+      );
+    }
+    // Anyone other than the requester can flag a suspicious errand.
+    if (!_isRequester &&
+        uid.isNotEmpty &&
+        !AppConstants.hiddenStatuses.contains(s)) {
+      out.add(
+        CardBox(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: ListTile(
+            leading: const Icon(Icons.flag_outlined, color: AppColors.danger),
+            title: const Text('Report this errand'),
+            subtitle: const Text('Fake, misleading or suspicious? Tell USG/OSA.'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => openReportErrand(context, e),
+          ),
+        ),
+      );
+    }
     if (s == AppConstants.statusDisputed) {
       out.add(
         InfoBox.text(

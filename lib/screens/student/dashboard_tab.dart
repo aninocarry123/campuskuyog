@@ -17,6 +17,7 @@ import '../../widgets/student_avatar.dart';
 import '../auth/verification_screen.dart';
 import '../errands/errand_actions.dart';
 import '../inbox/inbox_tab.dart';
+import '../ratings/rating_screens.dart';
 import 'post_errand_screen.dart';
 
 /// Feed tab: UX Pilot dashboard for both Runner and Requester modes.
@@ -133,7 +134,8 @@ class DashboardTab extends StatelessWidget {
                                         e.isRunning ||
                                         e.status ==
                                             AppConstants.statusHandedOff ||
-                                        e.status == AppConstants.statusPosted,
+                                        e.status == AppConstants.statusPosted ||
+                                        e.isPendingReview,
                                   )
                                   .toList(),
                               runnerMode: runnerMode,
@@ -577,6 +579,7 @@ class _RunnerFeed extends StatefulWidget {
 
 class _RunnerFeedState extends State<_RunnerFeed> {
   String? _cat;
+  String? _urgency;
   String _query = '';
   String? _accepting;
   late Stream<List<ErrandModel>> _open = FirestoreService.instance
@@ -592,13 +595,8 @@ class _RunnerFeedState extends State<_RunnerFeed> {
 
   bool _match(ErrandModel e) {
     if (e.requesterId == widget.student.uid) return false;
-    if (_cat != null) {
-      // Legacy "Fetching" errands show under Canteen (they involve buying).
-      final c = e.category == AppConstants.catFetch
-          ? AppConstants.catFood
-          : e.category;
-      if (c != _cat) return false;
-    }
+    if (_cat != null && e.category != _cat) return false;
+    if (_urgency != null && e.urgency != _urgency) return false;
     if (_query.isEmpty) return true;
     final q = _query.toLowerCase();
     return [
@@ -625,6 +623,11 @@ class _RunnerFeedState extends State<_RunnerFeed> {
         CategoryFilterBar(
           selected: _cat,
           onChanged: (c) => setState(() => _cat = c),
+        ),
+        const SizedBox(height: 8),
+        UrgencyFilterBar(
+          selected: _urgency,
+          onChanged: (u) => setState(() => _urgency = u),
         ),
         const SizedBox(height: 12),
         TextField(
@@ -663,10 +666,11 @@ class _RunnerFeedState extends State<_RunnerFeed> {
                 return CardBox(
                   child: EmptyState(
                     icon: Icons.inbox_outlined,
-                    title: _query.isNotEmpty || _cat != null
+                    title: _query.isNotEmpty || _cat != null || _urgency != null
                         ? 'No matching errands'
                         : 'No live errands right now',
-                    message: _query.isNotEmpty || _cat != null
+                    message:
+                        _query.isNotEmpty || _cat != null || _urgency != null
                         ? 'Try another filter or search term.'
                         : 'New requests from other students appear here instantly.',
                   ),
@@ -679,6 +683,7 @@ class _RunnerFeedState extends State<_RunnerFeed> {
                     accepting: _accepting == e.id,
                     onTap: () => openErrand(context, e.id),
                     onAccept: () => _accept(e),
+                    onReport: () => openReportErrand(context, e),
                   ),
               ];
               return widget.wide
@@ -755,8 +760,11 @@ class _RequesterSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = requests ?? const <ErrandModel>[];
+    // Awaiting admin approval or approved but not yet accepted.
     final pending = l
-        .where((e) => e.status == AppConstants.statusPosted)
+        .where(
+          (e) => e.status == AppConstants.statusPosted || e.isPendingReview,
+        )
         .length;
     final active = l.where((e) => e.isRunning).length;
     final done = l.where((e) => e.isCompleted).length;
@@ -836,6 +844,7 @@ class _RequesterHome extends StatelessWidget {
     final active = requests!
         .where(
           (e) =>
+              e.isPendingReview ||
               e.status == AppConstants.statusPosted ||
               e.isRunning ||
               e.status == AppConstants.statusHandedOff ||

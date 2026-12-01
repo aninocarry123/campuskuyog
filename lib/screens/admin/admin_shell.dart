@@ -12,6 +12,7 @@ import '../../utils/app_constants.dart';
 import '../../utils/ui.dart';
 import '../../widgets/adaptive_nav.dart';
 import '../../widgets/common.dart';
+import 'activity_log_page.dart';
 import 'admin_pages.dart';
 import 'admin_tabs.dart';
 
@@ -45,6 +46,7 @@ class _AdminShellState extends State<AdminShell> {
     ),
     (Icons.insights_outlined, Icons.insights_rounded, 'Analytics & Reports'),
     (Icons.settings_outlined, Icons.settings_rounded, 'System Settings'),
+    (Icons.policy_outlined, Icons.policy_rounded, 'Activity Log'),
   ];
 
   late final _errands = FirestoreService.instance.watchAllErrands();
@@ -60,7 +62,7 @@ class _AdminShellState extends State<AdminShell> {
       message: 'You will leave the administrator console.',
       confirm: 'Log out',
     );
-    if (ok) await AuthService.instance.logout();
+    if (ok) await AuthService.instance.logout(role: 'admin');
   }
 
   @override
@@ -80,7 +82,15 @@ class _AdminShellState extends State<AdminShell> {
                     final err = eSnap.error ?? sSnap.error ?? tSnap.error;
                     final pendingV = vSnap.data?.length ?? 0;
                     final openR =
-                        rSnap.data?.where((r) => r.isOpen).length ?? 0;
+                        rSnap.data?.where((r) => r.needsAction).length ?? 0;
+                    // New errand requests are the admin's "errand submitted"
+                    // alert: this badge updates live as students post.
+                    final pendingE =
+                        eSnap.data
+                            ?.where((e) => e.isPendingReview && !e.archived)
+                            .length ??
+                        0;
+                    final attention = pendingV + openR + pendingE;
                     Widget body;
                     if (err != null) {
                       body = Center(
@@ -98,12 +108,15 @@ class _AdminShellState extends State<AdminShell> {
                         errands: eSnap.data!,
                         students: {for (final s in sSnap.data!) s.uid: s},
                         tx: {for (final t in tSnap.data!) t.errandId: t},
+                        reports: rSnap.data ?? const [],
+                        adminUid: AuthService.instance.currentUser?.uid ?? '',
                       );
                       body = switch (_tab) {
                         0 => AdminDashboardPage(
                           data: data,
                           pendingVerifications: pendingV,
                           openReports: openR,
+                          pendingErrands: pendingE,
                           onNavigate: (i) => setState(() => _tab = i),
                         ),
                         1 => UserManagementPage(data: data),
@@ -114,6 +127,7 @@ class _AdminShellState extends State<AdminShell> {
                         6 => RatingsPage(data: data),
                         7 => AdminOverview(data: data),
                         8 => AnalyticsPage(data: data),
+                        10 => ActivityLogPage(data: data),
                         _ => SystemSettingsPage(data: data),
                       };
                     }
@@ -139,6 +153,7 @@ class _AdminShellState extends State<AdminShell> {
                             it.$3,
                             badge: switch (i) {
                               2 => pendingV,
+                              3 => pendingE,
                               5 => openR,
                               7 => hoursPending,
                               _ => 0,
@@ -146,13 +161,16 @@ class _AdminShellState extends State<AdminShell> {
                           ),
                       ],
                       topActions: [
-                        if (pendingV + openR > 0)
+                        if (attention > 0)
                           IconButton(
                             tooltip: 'Items need attention',
-                            onPressed: () =>
-                                setState(() => _tab = pendingV > 0 ? 2 : 5),
+                            onPressed: () => setState(
+                              () => _tab = pendingE > 0
+                                  ? 3
+                                  : (openR > 0 ? 5 : 2),
+                            ),
                             icon: Badge(
-                              label: Text('${pendingV + openR}'),
+                              label: Text('$attention'),
                               backgroundColor: AppColors.danger,
                               child: const Icon(
                                 Icons.notifications_none_rounded,

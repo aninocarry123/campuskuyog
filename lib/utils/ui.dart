@@ -10,6 +10,8 @@ void showMsg(BuildContext context, String msg) {
     ..showSnackBar(SnackBar(content: Text(msg)));
 }
 
+/// User-facing message for an error. Never shows passwords, stack traces
+/// or raw backend details; unknown errors get a generic message.
 String errText(Object e) {
   if (e is FirebaseAuthException) {
     switch (e.code) {
@@ -17,32 +19,60 @@ String errText(Object e) {
       case 'wrong-password':
       case 'invalid-credential':
       case 'invalid-email':
+      case 'INVALID_LOGIN_CREDENTIALS':
         return 'Incorrect ID/email or password.';
       case 'email-already-in-use':
         return 'This account is already registered.';
       case 'weak-password':
-        return 'Password is too weak.';
+        return 'Password is too weak. Use 8+ characters with letters and numbers.';
       case 'requires-recent-login':
         return 'Please log out and log in again, then retry.';
       case 'too-many-requests':
-        return 'Too many attempts. Try again later.';
+        return 'Too many attempts. Wait a few minutes and try again.';
+      case 'user-disabled':
+        return 'This account has been disabled. Contact USG/OSA.';
+      case 'network-request-failed':
+        return 'You appear to be offline. Check your connection.';
       case 'expired-action-code':
         return 'This reset code has expired. Request a new one.';
       case 'invalid-action-code':
         return 'This reset code is invalid or was already used.';
     }
-    return e.message ?? e.code;
+    return 'Sign-in failed. Please try again.';
   }
-  if (e is FirebaseException && e.code == 'permission-denied') {
-    return 'Not allowed. Check your Firestore rules.';
+  if (e is FirebaseException) {
+    switch (e.code) {
+      case 'permission-denied':
+        return 'You are not allowed to do that. If you think this is a '
+            'mistake, contact USG/OSA.';
+      case 'unavailable':
+      case 'deadline-exceeded':
+        return 'You appear to be offline. Check your connection.';
+      case 'not-found':
+        return 'That record no longer exists.';
+      case 'already-exists':
+        return 'That record already exists.';
+      case 'resource-exhausted':
+        return 'The service is busy right now. Please try again later.';
+    }
+    return 'Something went wrong. Please try again.';
   }
-  if (e is FirebaseException && e.code == 'unavailable') {
-    return 'You appear to be offline. Check your connection.';
+  // Our own validation messages (StateError / ArgumentError) are written
+  // for users and shown as-is.
+  if (e is StateError) return e.message;
+  if (e is ArgumentError) return '${e.message}';
+  return 'Something went wrong. Please try again.';
+}
+
+/// 8+ characters with at least one letter and one number (same policy as
+/// registration).
+String? strongPassword(String? v) {
+  final p = v ?? '';
+  if (p.length < 8) return 'At least 8 characters';
+  if (!RegExp(r'[A-Za-z]').hasMatch(p) || !RegExp(r'\d').hasMatch(p)) {
+    return 'Use letters and numbers';
   }
-  return e
-      .toString()
-      .replaceFirst('Bad state: ', '')
-      .replaceFirst('Exception: ', '');
+  return null;
 }
 
 String? requiredField(String? v) =>
@@ -150,8 +180,14 @@ Color urgencyColor(String u) {
 
 String statusLabel(String s) {
   switch (s) {
+    case AppConstants.statusPendingReview:
+      return 'Awaiting approval';
+    case AppConstants.statusDeclined:
+      return 'Declined';
+    case AppConstants.statusRemoved:
+      return 'Removed';
     case AppConstants.statusPosted:
-      return 'Pending';
+      return 'Open';
     case AppConstants.statusAccepted:
       return 'Accepted';
     case AppConstants.statusInProgress:
@@ -180,8 +216,14 @@ String statusLabel(String s) {
 
 String statusHelp(String s) {
   switch (s) {
+    case AppConstants.statusPendingReview:
+      return 'Submitted. USG/OSA will review it before runners can see it.';
+    case AppConstants.statusDeclined:
+      return 'USG/OSA declined this request. It was never shown to runners.';
+    case AppConstants.statusRemoved:
+      return 'USG/OSA removed this errand. It is no longer visible to runners.';
     case AppConstants.statusPosted:
-      return 'Waiting for a runner to accept your request.';
+      return 'Approved and open. Waiting for a runner to accept.';
     case AppConstants.statusAccepted:
       return 'A runner accepted and will start soon.';
     case AppConstants.statusInProgress:
@@ -218,9 +260,13 @@ Color statusColor(String s) {
     case AppConstants.statusRejected:
     case AppConstants.statusCancelled:
     case AppConstants.statusDisputed:
+    case AppConstants.statusDeclined:
+    case AppConstants.statusRemoved:
       return AppColors.danger;
+    case AppConstants.statusPendingReview:
+      return AppColors.warning;
     case AppConstants.statusPosted:
-      return AppColors.textMuted;
+      return AppColors.primary;
     case AppConstants.statusInProgress:
     case AppConstants.statusAwaiting:
       return AppColors.info;
@@ -363,6 +409,7 @@ Future<String?> promptText(
   required String hint,
   String confirm = 'Submit',
   bool danger = false,
+  String? message,
 }) async {
   final ctrl = TextEditingController();
   final res = await showDialog<String>(
@@ -374,11 +421,21 @@ Future<String?> promptText(
       title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
       content: SizedBox(
         width: 420,
-        child: TextField(
-          controller: ctrl,
-          maxLines: 3,
-          autofocus: true,
-          decoration: InputDecoration(hintText: hint),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (message != null) ...[
+              Text(message, style: const TextStyle(height: 1.4)),
+              const SizedBox(height: 12),
+            ],
+            TextField(
+              controller: ctrl,
+              maxLines: 3,
+              autofocus: true,
+              decoration: InputDecoration(hintText: hint),
+            ),
+          ],
         ),
       ),
       actions: [

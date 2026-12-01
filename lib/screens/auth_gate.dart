@@ -2,25 +2,54 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../utils/app_routes.dart';
 import '../widgets/common.dart';
 import 'admin/admin_shell.dart';
 import 'student/student_shell.dart';
 import 'welcome_screen.dart';
 
 /// Chooses the screen from the Firebase login state.
+///
+/// When the session ends (log out, expired token, disabled account) every
+/// screen opened on top of this one is closed, so no protected page stays
+/// visible or reachable with the back button.
 class AuthGate extends StatelessWidget {
-  const AuthGate({super.key});
+  final Stream<User?>? authChanges;
+  const AuthGate({super.key, this.authChanges});
+
+  /// Screens anyone may see while signed out. Closing stops at these, so a
+  /// failed registration (which briefly signs in, then deletes the new
+  /// account) does not throw away the form.
+  static const _public = {
+    AppRoutes.welcome,
+    AppRoutes.studentAuth,
+    AppRoutes.adminAccess,
+    AppRoutes.forgotPassword,
+    AppRoutes.resetPassword,
+  };
+
+  static void _closeProtectedScreens(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted) return;
+      Navigator.of(
+        context,
+      ).popUntil((r) => r.isFirst || _public.contains(r.settings.name));
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
-      stream: AuthService.instance.authChanges,
+      stream: authChanges ?? AuthService.instance.authChanges,
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Scaffold(body: Loading());
         }
         final user = snap.data;
-        if (user == null) return const WelcomeScreen();
+        if (user == null) {
+          _closeProtectedScreens(context);
+          return const WelcomeScreen();
+        }
 
         return StreamBuilder<bool>(
           stream: AuthService.instance.watchIsAdmin(user.uid),

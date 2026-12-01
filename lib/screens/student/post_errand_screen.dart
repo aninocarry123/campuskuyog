@@ -159,7 +159,11 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
         deadlineAt: _deadlineMs,
       );
       if (!mounted) return;
-      showMsg(context, 'Errand ${created.number} published.');
+      showMsg(
+        context,
+        'Your errand request has been submitted and is waiting for admin '
+        'approval.',
+      );
       Navigator.pop(context);
       openErrand(context, created.id);
     } catch (err) {

@@ -71,3 +71,8 @@ ui-debug.log
 # Flutter generated ephemeral files
 /ios/Flutter/ephemeral/
 /macos/Flutter/ephemeral/
+
+# Firestore backups contain personal data (tool/firestore_backup.py)
+backups/
+# Service-account keys must never be committed
+*service-account*.json

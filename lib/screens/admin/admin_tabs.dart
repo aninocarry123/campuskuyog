@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/errand_model.dart';
+import '../../models/social_models.dart';
 import '../../models/student_model.dart';
 import '../../models/transaction_model.dart';
 import '../../services/auth_service.dart';
@@ -16,11 +17,32 @@ class AdminData {
   final List<ErrandModel> errands;
   final Map<String, StudentModel> students;
   final Map<String, TransactionModel> tx; // by errandId
+  final List<ReportModel> reports;
+
+  /// The signed-in administrator.
+  final String adminUid;
   const AdminData({
     required this.errands,
     required this.students,
     required this.tx,
+    this.reports = const [],
+    this.adminUid = '',
   });
+
+  /// Errand reports still waiting for a decision, by errand id.
+  Map<String, List<ReportModel>> get openErrandReports {
+    final out = <String, List<ReportModel>>{};
+    for (final r in reports) {
+      if (r.isErrandReport && r.needsAction && r.errandId != null) {
+        out.putIfAbsent(r.errandId!, () => []).add(r);
+      }
+    }
+    return out;
+  }
+
+  List<ErrandModel> get pendingReview =>
+      errands.where((e) => e.isPendingReview && !e.archived).toList()
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt)); // oldest first
 
   String sid(String? uid) => students[uid]?.studentId ?? '—';
 
@@ -329,6 +351,16 @@ class AdminErrands extends StatelessWidget {
   const AdminErrands({super.key, required this.data});
 
   Future<void> _edit(BuildContext context, ErrandModel e) async {
+    // Review states only change through approve / decline / remove, which
+    // record the deciding admin (the rules reject anything else).
+    if (AppConstants.hiddenStatuses.contains(e.status)) {
+      showMsg(
+        context,
+        '${e.number} is ${statusLabel(e.status).toLowerCase()}. Use Errand '
+        'Management to review it.',
+      );
+      return;
+    }
     final details = TextEditingController(text: e.details);
     var status = e.status;
     final ok = await showDialog<bool>(

@@ -270,6 +270,149 @@ class _ReportUserScreenState extends State<ReportUserScreen> {
   );
 }
 
+// ------------------------------------------------------------ report errand
+
+void openReportErrand(BuildContext context, ErrandModel errand) =>
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ReportErrandScreen(errand: errand)),
+    );
+
+/// Lets a student flag a fake, misleading or suspicious errand for USG/OSA.
+/// One report per student per errand (also enforced by the rules).
+class ReportErrandScreen extends StatefulWidget {
+  final ErrandModel errand;
+
+  /// Overrides the signed-in user (tests).
+  final String? reporterUid;
+
+  const ReportErrandScreen({super.key, required this.errand, this.reporterUid});
+  @override
+  State<ReportErrandScreen> createState() => _ReportErrandScreenState();
+}
+
+class _ReportErrandScreenState extends State<ReportErrandScreen> {
+  String? _reason;
+  final _details = TextEditingController();
+  bool _loading = false;
+  late final String _me =
+      widget.reporterUid ?? AuthService.instance.currentUser!.uid;
+  late final Future<bool> _already = SocialService.instance.hasReportedErrand(
+    widget.errand.id,
+    _me,
+  );
+
+  Future<void> _submit() async {
+    if (_reason == null) {
+      showMsg(context, 'Choose a reason.');
+      return;
+    }
+    if (_reason == 'Other' && _details.text.trim().length < 10) {
+      showMsg(context, 'Please describe the problem (10+ characters).');
+      return;
+    }
+    setState(() => _loading = true);
+    try {
+      await SocialService.instance.submitErrandReport(
+        reporterId: _me,
+        errand: widget.errand,
+        reason: _reason!,
+        details: _details.text,
+      );
+      if (!mounted) return;
+      showMsg(
+        context,
+        'Report submitted. USG/OSA will review it. Thank you for keeping '
+        'CampusKuyog safe.',
+      );
+      Navigator.pop(context);
+    } catch (e) {
+      if (mounted) showMsg(context, errText(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _details.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AppShell(
+    title: 'Report errand',
+    showBack: true,
+    body: FutureBuilder<bool>(
+      future: _already,
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Loading();
+        }
+        final e = widget.errand;
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+          children: [
+            const Heading(
+              tag: 'Safety',
+              title: 'What is wrong with this errand?',
+              subtitle:
+                  'Reports go only to USG/OSA administrators. The requester '
+                  'is not told who reported it.',
+            ),
+            InfoBox.text(
+              '${e.number} · ${e.displayTitle}',
+              icon: Icons.assignment_outlined,
+            ),
+            if (snap.data == true)
+              InfoBox.text(
+                'You already reported this errand. USG/OSA will review it; '
+                'you can follow it under Profile › My reports.',
+                tone: InfoTone.success,
+                icon: Icons.check_circle_outline_rounded,
+              )
+            else ...[
+              CardBox(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  children: [
+                    for (final r in AppConstants.errandReportReasons)
+                      OptionTile(
+                        selected: _reason == r,
+                        title: r,
+                        onTap: () => setState(() => _reason = r),
+                      ),
+                  ],
+                ),
+              ),
+              CardBox(
+                padding: const EdgeInsets.all(18),
+                child: TextField(
+                  controller: _details,
+                  maxLines: 5,
+                  maxLength: 2000,
+                  decoration: const InputDecoration(
+                    labelText: 'Additional details (optional)',
+                    hintText: 'What makes it suspicious or incorrect?',
+                    alignLabelWithHint: true,
+                  ),
+                ),
+              ),
+              CustomButton(
+                label: 'Submit report',
+                icon: Icons.flag_rounded,
+                color: AppColors.danger,
+                isLoading: _loading,
+                onPressed: _submit,
+              ),
+            ],
+          ],
+        );
+      },
+    ),
+  );
+}
+
 // ---------------------------------------------------------- rating profile
 
 class RatingProfileScreen extends StatelessWidget {

@@ -158,13 +158,17 @@ class ReportModel {
   final String reporterId;
   final String reportedId;
   final String? errandId;
-  final String type; // report | dispute
+  final String type; // report | dispute | errand
   final String reason;
   final String details;
-  final String status; // open | resolved | dismissed
+  final String status; // open | under_review | resolved | dismissed
   final String resolution;
   final int createdAt;
   final int? resolvedAt;
+
+  /// Admin who last handled the report, and what they did.
+  final String? reviewedBy;
+  final String actionTaken;
 
   const ReportModel({
     required this.id,
@@ -178,9 +182,18 @@ class ReportModel {
     this.resolution = '',
     required this.createdAt,
     this.resolvedAt,
+    this.reviewedBy,
+    this.actionTaken = '',
   });
 
   bool get isOpen => status == 'open';
+
+  bool get isUnderReview => status == 'under_review';
+
+  /// Still waiting for an admin decision.
+  bool get needsAction => isOpen || isUnderReview;
+
+  bool get isErrandReport => type == 'errand';
 
   Map<String, dynamic> toMap() => {
     'id': id,
@@ -208,6 +221,8 @@ class ReportModel {
     resolution: m['resolution'] ?? '',
     createdAt: (m['createdAt'] ?? 0).toInt(),
     resolvedAt: (m['resolvedAt'] as num?)?.toInt(),
+    reviewedBy: m['reviewedBy'],
+    actionTaken: m['actionTaken'] ?? '',
   );
 }
 

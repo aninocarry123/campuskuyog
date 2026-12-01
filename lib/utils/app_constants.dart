@@ -25,7 +25,12 @@ class AppConstants {
   static const List<int> timeLimits = [15, 30, 60, 120];
 
   // Errand lifecycle
-  static const String statusPosted = 'posted'; // shown as "Pending"
+  /// Submitted by the requester, waiting for USG/OSA approval. Hidden from
+  /// runners (enforced by the Firestore rules, not just the feed query).
+  static const String statusPendingReview = 'pending';
+
+  /// Approved by an admin and open to runners (shown as "Open").
+  static const String statusPosted = 'posted';
   static const String statusAccepted = 'accepted';
   static const String statusInProgress = 'in_progress';
   static const String statusAwaiting = 'awaiting_delivery';
@@ -37,6 +42,23 @@ class AppConstants {
   static const String statusFulfilled = 'fulfilled';
   static const String statusCancelled = 'cancelled';
   static const String statusDisputed = 'disputed';
+
+  /// Admin rejected the request before it reached runners. (`rejected` is
+  /// already the service-hours outcome, so this uses a separate value.)
+  static const String statusDeclined = 'declined';
+
+  /// Admin took the errand down after a report.
+  static const String statusRemoved = 'removed';
+
+  /// Statuses only the requester, the runner and admins may see.
+  static const Set<String> hiddenStatuses = {
+    statusPendingReview,
+    statusDeclined,
+    statusRemoved,
+  };
+
+  /// Statuses an admin can set by hand in the legacy editor. Review states
+  /// are excluded: they only change through approve / decline / remove.
   static const List<String> allStatuses = [
     statusPosted,
     statusAccepted,
@@ -56,6 +78,8 @@ class AppConstants {
     statusRejected,
     statusFulfilled,
     statusCancelled,
+    statusDeclined,
+    statusRemoved,
   };
 
   /// Runner is on the job (before hand-off is confirmed).
@@ -74,6 +98,23 @@ class AppConstants {
     statusRejected,
     statusFulfilled,
   };
+
+  // Reports (`reports` collection)
+  static const String reportTypeErrand = 'errand';
+  static const String reportTypeSecurity = 'security';
+  static const String reportOpen = 'open';
+  static const String reportUnderReview = 'under_review';
+  static const String reportResolved = 'resolved';
+  static const String reportDismissed = 'dismissed';
+
+  static const List<String> errandReportReasons = [
+    'Fake or misleading errand',
+    'Suspicious activity',
+    'Inappropriate content',
+    'Incorrect or false information',
+    'Fraud or scam attempt',
+    'Other',
+  ];
 
   static const String payCash = 'cash';
   static const String payPoints = 'points';

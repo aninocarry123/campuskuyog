@@ -144,6 +144,9 @@ class ErrandCard extends StatelessWidget {
   final bool showStatus;
   final String? acceptLabel;
 
+  /// Shows a flag button so students can report a suspicious errand.
+  final VoidCallback? onReport;
+
   const ErrandCard({
     super.key,
     required this.errand,
@@ -152,6 +155,7 @@ class ErrandCard extends StatelessWidget {
     this.accepting = false,
     this.showStatus = false,
     this.acceptLabel,
+    this.onReport,
   });
 
   String get _footer {
@@ -246,6 +250,17 @@ class ErrandCard extends StatelessWidget {
                   ),
                 ),
               ),
+              if (onReport != null)
+                IconButton(
+                  tooltip: 'Report errand',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onReport,
+                  icon: const Icon(
+                    Icons.flag_outlined,
+                    size: 20,
+                    color: AppColors.textMuted,
+                  ),
+                ),
               if (onAccept != null) ...[
                 const SizedBox(width: 8),
                 SizedBox(
@@ -306,14 +321,65 @@ class CategoryFilterBar extends StatelessWidget {
     );
   }
 
+  /// Food, Printing, Fetching and Document drop-off (all four service
+  /// types; older Fetching errands can still be open).
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
     scrollDirection: Axis.horizontal,
     child: Row(
       children: [
         _chip(null, 'All', null),
-        for (final c in AppConstants.postCategories)
+        for (final c in AppConstants.categories)
           _chip(c, categoryShort(c), categoryIcon(c)),
+      ],
+    ),
+  );
+}
+
+/// Any / Very urgent / Needed now / Can wait.
+class UrgencyFilterBar extends StatelessWidget {
+  final String? selected; // null = any
+  final ValueChanged<String?> onChanged;
+  const UrgencyFilterBar({
+    super.key,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Row(
+      children: [
+        for (final u in const [
+          null,
+          AppConstants.urgencyVery,
+          AppConstants.urgencyNow,
+          AppConstants.urgencyWait,
+        ])
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: FilterChip(
+              selected: selected == u,
+              showCheckmark: false,
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(
+                u == null ? Icons.tune_rounded : Icons.bolt_rounded,
+                size: 15,
+                color: selected == u
+                    ? Colors.white
+                    : (u == null ? AppColors.textMuted : urgencyColor(u)),
+              ),
+              label: Text(u == null ? 'Any urgency' : urgencyLabel(u)),
+              labelStyle: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: selected == u ? Colors.white : AppColors.text,
+              ),
+              selectedColor: AppColors.primary,
+              onSelected: (_) => onChanged(u),
+            ),
+          ),
       ],
     ),
   );
@@ -521,6 +587,9 @@ class StatusTimeline extends StatelessWidget {
     final s = e.status;
     final done = AppConstants.completedStatuses.contains(s);
     final rank = switch (s) {
+      AppConstants.statusPendingReview => 0,
+      AppConstants.statusDeclined => -1,
+      AppConstants.statusRemoved => -1,
       AppConstants.statusPosted => 0,
       AppConstants.statusAccepted => 1,
       AppConstants.statusInProgress => 2,
@@ -537,8 +606,21 @@ class StatusTimeline extends StatelessWidget {
       AppConstants.statusFulfilled,
     }.contains(s);
 
+    // Legacy errands (before admin approval existed) count as approved.
+    final approved = !{
+      AppConstants.statusPendingReview,
+      AppConstants.statusDeclined,
+    }.contains(s);
     final steps = <(String, String, int?, bool)>[
-      ('Posted', 'Request published', e.createdAt, true),
+      ('Submitted', 'Request sent to USG/OSA', e.createdAt, true),
+      (
+        'Approved',
+        s == AppConstants.statusPendingReview
+            ? 'Waiting for USG/OSA approval'
+            : 'Checked by USG/OSA and opened to runners',
+        e.reviewedAt,
+        approved,
+      ),
       (
         'Accepted',
         'A runner took the errand',
@@ -580,6 +662,17 @@ class StatusTimeline extends StatelessWidget {
             subtitle: e.cancelReason.isEmpty
                 ? 'Request cancelled'
                 : e.cancelReason,
+            done: true,
+            current: true,
+            last: true,
+            color: AppColors.danger,
+          ),
+        if (s == AppConstants.statusDeclined ||
+            s == AppConstants.statusRemoved)
+          _TimelineRow(
+            title: s == AppConstants.statusDeclined ? 'Declined' : 'Removed',
+            subtitle: e.reviewNote.isEmpty ? statusHelp(s) : e.reviewNote,
+            time: e.reviewedAt,
             done: true,
             current: true,
             last: true,
