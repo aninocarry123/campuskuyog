@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
 
@@ -41,13 +42,21 @@ class ImageService {
     return base64Encode(bytes);
   }
 
-  /// Small square-ish photo for profile pictures (~30-80 KB).
-  Future<String?> pickAvatar({required bool camera}) => pick(
-    camera: camera,
-    maxWidth: 480,
-    maxHeight: 480,
-    quality: 70,
-    limitBytes: 200 * 1024,
-    frontCamera: true,
-  );
+  /// Raw photo for the profile-photo editor. It is kept at a good resolution
+  /// (not stored as-is): the editor crops and compresses it before saving.
+  Future<Uint8List?> pickAvatarSource({required bool camera}) async {
+    final file = await _picker.pickImage(
+      source: camera ? ImageSource.camera : ImageSource.gallery,
+      preferredCameraDevice: CameraDevice.front,
+      maxWidth: 1600,
+      maxHeight: 1600,
+      imageQuality: 90,
+    );
+    if (file == null) return null;
+    final bytes = await file.readAsBytes();
+    if (bytes.length > 15 * 1024 * 1024) {
+      throw StateError('That photo is too large. Please choose a smaller one.');
+    }
+    return bytes;
+  }
 }

@@ -87,6 +87,12 @@ class AuthService {
   /// Accepts an email, or a 10-digit Student ID for older accounts.
   Future<void> loginStudent(String idOrEmail, String password) async {
     final v = idOrEmail.trim();
+    if (!v.contains('@') && !RegExp(r'^\d{10}$').hasMatch(v)) {
+      throw StateError(
+        'A Student ID has exactly 10 digits (you typed ${v.length}). '
+        'Or log in with your email.',
+      );
+    }
     final UserCredential cred;
     try {
       cred = await _auth.signInWithEmailAndPassword(

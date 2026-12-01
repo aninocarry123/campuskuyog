@@ -8,6 +8,7 @@ import '../services/firestore_service.dart';
 import '../services/image_service.dart';
 import '../utils/app_colors.dart';
 import '../utils/ui.dart';
+import 'avatar_editor.dart';
 import 'common.dart';
 
 /// Decoded photos, so rebuilds don't re-decode base64 every frame.
@@ -184,36 +185,21 @@ Future<void> showAvatarOptions(
     return;
   }
 
-  String? img;
+  String? edited;
   try {
-    img = await ImageService.instance.pickAvatar(camera: choice == 'camera');
+    final source = await ImageService.instance.pickAvatarSource(
+      camera: choice == 'camera',
+    );
+    if (source == null || !context.mounted) return;
+    // Let the user zoom / reposition and preview before anything is saved.
+    edited = await showAvatarEditor(context, source);
   } catch (e) {
     if (context.mounted) showMsg(context, errText(e));
     return;
   }
-  if (img == null || !context.mounted) return;
-
-  // Preview exactly how it will look before saving.
-  final preview = img;
-  final save = await confirmDialog(
-    context,
-    title: 'Use this photo?',
-    message: 'This is how your profile photo will look.',
-    confirm: 'Save photo',
-    body: Center(
-      child: ClipOval(
-        child: Image.memory(
-          base64Decode(preview),
-          width: 140,
-          height: 140,
-          fit: BoxFit.cover,
-        ),
-      ),
-    ),
-  );
-  if (!save || !context.mounted) return;
+  if (edited == null || !context.mounted) return;
   try {
-    await FirestoreService.instance.setAvatar(uid, preview);
+    await FirestoreService.instance.setAvatar(uid, edited);
     if (context.mounted) showMsg(context, 'Profile photo updated.');
   } catch (e) {
     if (context.mounted) showMsg(context, errText(e));
