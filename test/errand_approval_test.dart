@@ -5,6 +5,7 @@
 // guarantees (runners cannot read or approve pending errands, one report per
 // student, admin-only moderation) live in firestore.rules and are tested by
 // tool/rules_test.py.
+import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -109,6 +110,23 @@ void main() {
       await fs.acceptErrand(e.id, _b);
       expect((await _get(e.id)).runnerId, _b);
       await expectLater(fs.acceptErrand(e.id, 'studentC'), throwsStateError);
+    });
+
+    test('one new errand per minute per student', () async {
+      await _submit();
+      await expectLater(
+        _submit(),
+        throwsA(
+          isA<StateError>().having((e) => e.message, 'message',
+              contains('wait a minute')),
+        ),
+      );
+      // Another student is not affected.
+      await _submit(requester: _b);
+      final a = (await db.collection('students').doc(_a).get()).data()!;
+      expect(a['lastPostAt'], isA<Timestamp>());
+      expect(a['points'], 500, reason: 'stamp merges, profile untouched');
+      expect((await db.collection('errands').get()).docs, hasLength(2));
     });
 
     test('a pending errand cannot be accepted', () async {

@@ -105,8 +105,12 @@ def case(name, expect, method, path, uid, *, resource=None, new=None,
         req['auth'] = {'uid': uid}
     if new is not None:
         req['resource'] = {'data': new}
+    # A test's own mock replaces the default for the same lookup.
+    own = {(m['function'], json.dumps(m['args'])) for m in mocks}
+    base = [m for m in BASE_MOCKS
+            if (m['function'], json.dumps(m['args'])) not in own]
     tc = {'expectation': expect, 'request': req,
-          'functionMocks': list(mocks) + BASE_MOCKS}
+          'functionMocks': list(mocks) + base}
     if resource is not None:
         tc['resource'] = {'data': resource}
     return name, tc
@@ -210,6 +214,17 @@ def activity(uid='req', type_='sign_in', **changes):
     return a
 
 
+# A new errand stamps the poster's profile with the request time.
+POST_STAMP = [m_get_after('students/req',
+                          dict(student('req', '2024000001'), lastPostAt=NOW))]
+
+
+def posted_recently(seconds_ago):
+    t = f'2026-11-28T09:59:{60 - seconds_ago:02d}Z' if seconds_ago <= 60         else '2026-11-28T09:50:00Z'
+    return [m_get('students/req',
+                  dict(student('req', '2024000001'), lastPostAt=t))]
+
+
 ROSTER_ON = [m_exists('config/registration'),
              m_get('config/registration', {'requireRoster': True})]
 
@@ -271,7 +286,20 @@ CASES = [
 
     # --- posting (every request waits for admin approval)
     case('post: verified student submits for approval', ALLOW, 'create',
-         'errands/e1', 'req', new=pending),
+         'errands/e1', 'req', new=pending, mocks=POST_STAMP),
+    case('post: must stamp the poster (rate limit)', DENY, 'create',
+         'errands/e1', 'req', new=pending,
+         mocks=[m_get_after('students/req', student('req', '2024000001'))]),
+    case('post: second errand within a minute blocked', DENY, 'create',
+         'errands/e1', 'req', new=pending,
+         mocks=POST_STAMP + posted_recently(30)),
+    case('post: allowed again after a minute', ALLOW, 'create',
+         'errands/e1', 'req', new=pending,
+         mocks=POST_STAMP + posted_recently(600)),
+    case('profile: post stamp must be server time', DENY, 'update',
+         'students/req', 'req', resource=student('req', '2024000001'),
+         new=dict(student('req', '2024000001'),
+                  lastPostAt='2020-01-01T00:00:00Z')),
     case('post: cannot skip approval (status posted)', DENY, 'create',
          'errands/e1', 'req', new=posted),
     case('post: cannot forge an approval', DENY, 'create', 'errands/e1',

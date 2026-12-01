@@ -53,9 +53,21 @@ class FirestoreService {
   }) {
     final counterRef = _db.collection('counters').doc('errands');
     final errandRef = _errands.doc();
+    final studentRef = _students.doc(requesterId);
     final pin = _newPin();
 
     return _db.runTransaction((tx) async {
+      // One new errand per minute (also enforced by the rules), so a script
+      // or a hijacked account cannot flood the approval queue.
+      final studentSnap = await tx.get(studentRef);
+      final last = studentSnap.data()?['lastPostAt'];
+      if (last is Timestamp &&
+          DateTime.now().difference(last.toDate()) < postCooldown) {
+        throw StateError(
+          'You just posted an errand. Please wait a minute before posting '
+          'another one.',
+        );
+      }
       final snap = await tx.get(counterRef);
       final next = snap.exists
           ? ((snap.data()!['last'] as num).toInt() + 1)
@@ -85,6 +97,9 @@ class FirestoreService {
         createdAt: now,
       );
       tx.set(errandRef, errand.toMap());
+      if (studentSnap.exists) {
+        tx.update(studentRef, {'lastPostAt': FieldValue.serverTimestamp()});
+      }
       // The hand-off PIN lives in a private doc: only the requester and
       // admins can read it, so runners cannot peek at it. It starts expired;
       // the requester generates a fresh, short-lived code at hand-off time.
@@ -95,6 +110,8 @@ class FirestoreService {
       return errand;
     });
   }
+
+  static const postCooldown = Duration(seconds: 60);
 
   static String _newPin() =>
       (100000 + Random.secure().nextInt(900000)).toString();

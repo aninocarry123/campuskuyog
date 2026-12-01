@@ -57,6 +57,14 @@ service cloud.firestore {
         && d.get('spendLimit', 0) is int
         && d.get('spendLimit', 0) <= 100000;
     }
+    // Rate limit: one new errand per student per minute. The errand must be
+    // created together with a server-time stamp on the poster's profile,
+    // and the previous stamp must be at least 60 seconds old.
+    function postingAllowed() {
+      return getAfter(/databases/$(database)/documents/students/$(request.auth.uid)).data.lastPostAt == request.time
+        && (!('lastPostAt' in studentDoc(request.auth.uid))
+            || request.time > studentDoc(request.auth.uid).lastPostAt + duration.value(60, 's'));
+    }
     // Student ID roster: when USG/OSA turns it on, only listed Student IDs
     // can register.
     function rosterRequired() {
@@ -122,7 +130,9 @@ service cloud.firestore {
         && changed().hasOnly(['points', 'fullName', 'email', 'program', 'yearLevel',
                               'phone', 'shareDetails', 'deletionRequested',
                               'permissionRequested', 'available', 'breakUntil',
-                              'notifPrefs', 'validationStatus'])
+                              'notifPrefs', 'validationStatus', 'lastPostAt'])
+        && (!('lastPostAt' in changed())
+            || request.resource.data.lastPostAt == request.time)
         && request.resource.data.points <= resource.data.points
         && request.resource.data.points >= 0
         && text(request.resource.data, 'fullName', 100)
@@ -174,6 +184,7 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && !request.resource.data.keys().hasAny(['reviewedBy', 'reviewedAt', 'reviewNote', 'reviewLogId'])
         && validErrand(request.resource.data)
+        && postingAllowed()
         && request.resource.data.runnerId == null
         && request.resource.data.itemCost is int
         && request.resource.data.itemCost >= 0
