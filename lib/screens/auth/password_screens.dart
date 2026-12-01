@@ -110,7 +110,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             ),
           InfoBox.text(
             'Registered with only your Student ID (older accounts)? Those '
-            'accounts have no email on file; ask the USG/OSA office to reset it.',
+            'accounts have no email on file, so ask the USG/OSA office to reset '
+            'it. Once you are back in, add your email in Profile › Edit profile '
+            'so you can reset it yourself next time.',
           ),
         ],
       ),

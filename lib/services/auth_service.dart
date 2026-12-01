@@ -87,10 +87,24 @@ class AuthService {
   /// Accepts an email, or a 10-digit Student ID for older accounts.
   Future<void> loginStudent(String idOrEmail, String password) async {
     final v = idOrEmail.trim();
-    final cred = await _auth.signInWithEmailAndPassword(
-      email: v.contains('@') ? v : AppConstants.studentEmail(v),
-      password: password,
-    );
+    final UserCredential cred;
+    try {
+      cred = await _auth.signInWithEmailAndPassword(
+        email: v.contains('@') ? v : AppConstants.studentEmail(v),
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      // Students who linked a real email now log in with that email.
+      if (!v.contains('@') &&
+          const {'invalid-credential', 'user-not-found', 'wrong-password',
+              'INVALID_LOGIN_CREDENTIALS'}.contains(e.code)) {
+        throw StateError(
+          'Incorrect Student ID or password. If you added an email to your '
+          'account, log in with that email instead.',
+        );
+      }
+      rethrow;
+    }
     final doc = await _db.collection('students').doc(cred.user!.uid).get();
     if (!doc.exists) {
       await _auth.signOut();
@@ -141,6 +155,38 @@ class AuthService {
       .doc(uid)
       .snapshots()
       .map((d) => d.data() == null ? null : StudentModel.fromMap(d.data()!));
+
+  /// The email this account signs in with, or null for older accounts that
+  /// only have the Student ID login (`…@campuskuyog.app`).
+  String? get loginEmail {
+    final e = _auth.currentUser?.email;
+    if (e == null || e.endsWith('@campuskuyog.app')) return null;
+    return e;
+  }
+
+  /// Makes [newEmail] this account's login email. Firebase first emails a
+  /// confirmation link to [newEmail]; the change only happens when it is
+  /// clicked, so a typo or someone else's address cannot take the account.
+  /// Requires the current password.
+  Future<void> requestLoginEmailChange({
+    required String currentPassword,
+    required String newEmail,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null || user.email == null) {
+      throw StateError('Please log in again.');
+    }
+    final email = newEmail.trim();
+    if (email.toLowerCase() == user.email!.toLowerCase()) return;
+    if (email.toLowerCase().endsWith('@campuskuyog.app')) {
+      throw StateError('Use your own email address.');
+    }
+    await user.reauthenticateWithCredential(
+      EmailAuthProvider.credential(email: user.email!, password: currentPassword),
+    );
+    await user.verifyBeforeUpdateEmail(email);
+    await FirestoreService.instance.recordActivity(user.uid, 'profile_update');
+  }
 
   /// Changes the password after confirming the current one, so a phone
   /// left unlocked is not enough to take over the account.

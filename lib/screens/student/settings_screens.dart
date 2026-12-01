@@ -54,22 +54,99 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     super.dispose();
   }
 
+  /// Asks for the current password before an email becomes the login.
+  Future<String?> _askPassword(String email) {
+    final ctrl = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text(
+          'Use this email to log in?',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'We will send a confirmation link to $email. After you open '
+                'it, log in with this email (not your Student ID), and '
+                'password reset emails will reach you there.',
+                style: const TextStyle(height: 1.4),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: ctrl,
+                obscureText: true,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Current password',
+                  prefixIcon: Icon(Icons.lock_outline_rounded),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (ctrl.text.isEmpty) return;
+              Navigator.pop(c, ctrl.text);
+            },
+            child: const Text('Send confirmation link'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
+    final email = _email.text.trim();
+    final login = AuthService.instance.loginEmail;
+    final changesLogin =
+        email.isNotEmpty && email.toLowerCase() != (login ?? '').toLowerCase();
+    String? password;
+    if (changesLogin) {
+      password = await _askPassword(email);
+      if (password == null || !mounted) return;
+    }
     setState(() => _busy = true);
-    await _run(context, () async {
-      await FirestoreService.instance.updateStudent(widget.student.uid, {
-        'fullName': _name.text.trim(),
-        'email': _email.text.trim(),
-        'program': _program.text.trim(),
-        'yearLevel': _year ?? '',
-        'phone': _phone.text.trim(),
-      });
-      await FirestoreService.instance.recordActivity(
-        widget.student.uid,
-        'profile_update',
-      );
-    }, 'Profile saved.');
+    await _run(
+      context,
+      () async {
+        if (changesLogin) {
+          await AuthService.instance.requestLoginEmailChange(
+            currentPassword: password!,
+            newEmail: email,
+          );
+        }
+        await FirestoreService.instance.updateStudent(widget.student.uid, {
+          'fullName': _name.text.trim(),
+          'email': email,
+          'program': _program.text.trim(),
+          'yearLevel': _year ?? '',
+          'phone': _phone.text.trim(),
+        });
+        await FirestoreService.instance.recordActivity(
+          widget.student.uid,
+          'profile_update',
+        );
+      },
+      changesLogin
+          ? 'Saved. Open the link we sent to $email to finish switching your '
+                'login email.'
+          : 'Profile saved.',
+    );
     if (mounted) setState(() => _busy = false);
   }
 
@@ -90,6 +167,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   KeyValueRow('Student ID (locked)', widget.student.studentId),
+                  KeyValueRow(
+                    'Login email',
+                    AuthService.instance.loginEmail ?? 'None (Student ID login)',
+                  ),
                   const SizedBox(height: 12),
                   CustomTextField(
                     label: 'Full name',
@@ -98,7 +179,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     validator: requiredField,
                   ),
                   CustomTextField(
-                    label: 'Contact email',
+                    label: 'Email',
                     controller: _email,
                     prefixIcon: Icons.mail_outline_rounded,
                     keyboardType: TextInputType.emailAddress,
@@ -141,8 +222,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               ),
             ),
             InfoBox.text(
-              'Changing the contact email here does not change your login email. '
-              'Your Student ID can only be corrected by USG/OSA.',
+              'Saving a new email makes it your login email: we ask for your '
+              'password and send a confirmation link first. Use a real email '
+              'you can open, so you can reset a forgotten password. Your '
+              'Student ID can only be corrected by USG/OSA.',
             ),
           ],
         ),
