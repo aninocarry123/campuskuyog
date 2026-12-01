@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../utils/app_routes.dart';
 import '../widgets/common.dart';
+import '../widgets/idle_timeout.dart';
 import 'admin/admin_shell.dart';
 import 'student/student_shell.dart';
 import 'welcome_screen.dart';
@@ -37,6 +38,28 @@ class AuthGate extends StatelessWidget {
     });
   }
 
+  /// Inactivity limits. Admins can see every student's data, so their
+  /// unattended sessions close sooner.
+  static const studentIdleTimeout = Duration(minutes: 30);
+  static const adminIdleTimeout = Duration(minutes: 15);
+
+  static Future<void> _timeOut(BuildContext context, bool admin) async {
+    // The app-wide ScaffoldMessenger outlives the closed screens, so the
+    // message is still shown on the welcome screen.
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    await AuthService.instance.logout(role: admin ? 'admin' : 'student');
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(
+            'You were logged out after a period of inactivity. '
+            'Please sign in again.',
+          ),
+        ),
+      );
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
@@ -55,7 +78,13 @@ class AuthGate extends StatelessWidget {
           stream: AuthService.instance.watchIsAdmin(user.uid),
           builder: (context, adminSnap) {
             if (!adminSnap.hasData) return const Scaffold(body: Loading());
-            return adminSnap.data! ? const AdminShell() : const StudentShell();
+            final admin = adminSnap.data!;
+            return IdleTimeout(
+              key: ValueKey('idle-${user.uid}'),
+              timeout: admin ? adminIdleTimeout : studentIdleTimeout,
+              onTimeout: () => _timeOut(context, admin),
+              child: admin ? const AdminShell() : const StudentShell(),
+            );
           },
         );
       },

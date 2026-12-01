@@ -1,4 +1,5 @@
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'firebase_options.dart';
@@ -19,7 +20,16 @@ Future<void> main() async {
           body: Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: SelectableText('Firebase setup error:\n\n$e'),
+              // Release builds show a plain message; the technical detail
+              // is only for developers running a debug build.
+              child: SelectableText(
+                kDebugMode
+                    ? 'Firebase setup error:\n\n$e'
+                    : '${AppConstants.appName} could not start. Check your '
+                          'internet connection and try again. If this keeps '
+                          'happening, contact the USG / OSA office.',
+                textAlign: TextAlign.center,
+              ),
             ),
           ),
         ),

@@ -1,17 +1,104 @@
-# my_app
+# CampusKuyog
 
-A new Flutter project.
+A Flutter mobile app for campus errands. Students post errands (food, printing,
+supplies and the like) and other verified students run them. USG / OSA
+administrators verify students, approve errands, handle reports and watch for
+misuse.
 
-## Getting Started
+- **Frontend:** Flutter / Dart (Android first; also runs on iOS and web)
+- **Backend:** Firebase Authentication, Cloud Firestore, Cloud Messaging,
+  Cloud Functions (`functions/`)
+- **Access control:** Firestore security rules (`firestore.rules`)
 
-This project is a starting point for a Flutter application.
+## Features
 
-A few resources to get you started if this is your first Flutter project:
+| Feature | Where |
+|---|---|
+| Registration (requires accepting the Data Privacy terms) | `screens/student/student_auth_screen.dart` |
+| Login: student ID or email, plus a separate admin login | `services/auth_service.dart`, `screens/admin/admin_access_screen.dart` |
+| Student ID verification by an admin | `screens/auth/verification_screen.dart`, admin **Verification** page |
+| Dashboard | `screens/student/dashboard_tab.dart`, `AdminDashboardPage` |
+| Profile: view, edit, photo, privacy settings | `screens/student/profile_tab.dart`, `settings_screens.dart` |
+| Errands: post, edit, cancel, delete, QR / PIN handoff | `screens/student/post_errand_screen.dart`, `screens/errands/`, `screens/qr/` |
+| Search and filtering | dashboard feed, My Errands, admin tables (`widgets/admin_table.dart`) |
+| Notifications: in-app and push | `services/push_service.dart`, `functions/index.js` |
+| Reports and summaries | admin **Reports**, **Transactions**, **Analytics** and **Ratings** pages |
+| Logout | profile tab, student and admin menus |
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## Security checklist
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+| # | Requirement | How CampusKuyog meets it |
+|---|---|---|
+| 1 | Sign in before protected functions | `AuthGate` shows only public screens when signed out; Firestore rules require `request.auth` |
+| 2 | Verify identity | Firebase Authentication (email + password); students must also pass admin ID verification before they can post or run errands |
+| 3 | Role-based access | `admins/{uid}` collection; `isAdmin()` checks throughout `firestore.rules`; separate admin and student shells |
+| 4 | No access to other users' accounts | Rules limit profile, photo, chat and errand reads/writes to the owner, the other party to the errand, and admins |
+| 5 | Change / reset credentials securely | Change password (asks for the current password first); reset link by email that gives the same reply whether or not the email exists |
+| 6 | Protect sensitive information | ID photos visible only to the owner and admins; students choose whether to share their name and details |
+| 7 | Prevent unauthorized changes | Rules check which fields may change and who may change them; activity records are append-only |
+| 8 | Least privilege | Students see only their own data and open errands; admin tools only in the admin shell |
+| 9 | Secure handling of data | All traffic over HTTPS (Firebase); input checked in the app and again in the rules; Android cleartext traffic and app-data backup disabled |
+| 10 | Secure logout | Logout records the event, removes this device's push token, ends the session and closes every protected screen. **Automatic logout after inactivity:** 30 minutes for students, 15 for admins, including time with the app in the background (`widgets/idle_timeout.dart`) |
+| 11 | Activity logging | `activity` collection: sign-ins, sign-outs, password and profile changes; admin actions are logged too |
+| 12 | Review of suspicious activity | Admin **Activity Log** page flags unusual patterns (for example, many sign-ins or devices); per-student trace screen |
+| 13 | Protection against common threats | Rate limits (errand posting, PIN attempts); rules validate every write; release builds shrink and obfuscate the code (R8 + `--obfuscate`) |
+| 14 | Kept up to date | Dependencies upgraded regularly (`npm audit`: 0 issues in `functions/`); see `flutter pub outdated` |
+| 15 | Safe error messages | `errText()` in `utils/ui.dart` turns errors into plain messages; the startup error screen hides technical detail in release builds |
+| 16 | Regular backups | `tool/firestore_backup.py backup` (see below) |
+| 17 | Restore | `tool/firestore_backup.py restore` (see below) |
+| 18 | Report a security incident | Profile → Security & privacy → report an incident (`SecurityReportScreen`); admins review reports |
+| 19 | Users told of their responsibilities | Data Privacy terms at registration; Security & privacy screen; in-app guides |
+| 20 | Access removed when no longer needed | Admins can suspend students and remove other admins; students can request account deletion |
+
+## Running the app
+
+```bash
+flutter pub get
+flutter run
+```
+
+Tests:
+
+```bash
+flutter analyze
+flutter test
+python tool/rules_test.py     # Firestore rules; needs `firebase login`
+```
+
+## Release build
+
+```bash
+flutter build apk --release --obfuscate --split-debug-info=build/debug-info --strip
+```
+
+`--obfuscate` hides the Dart class and function names. Keep `build/debug-info`
+for each release: you need it to read that release's crash stack traces
+(`flutter symbolize`). The Java/Kotlin code is shrunk by R8
+(`android/app/build.gradle.kts`, `android/app/proguard-rules.pro`).
+
+The release build is still signed with the debug key. Before publishing to
+the Play Store, create an upload key and set `signingConfig` in
+`android/app/build.gradle.kts`.
+
+## Deploying the backend
+
+```bash
+firebase deploy --only firestore:rules
+firebase deploy --only functions
+```
+
+## Backup and recovery
+
+The free Spark plan has no automatic Firestore backups, so the responsible
+administrator runs the backup script (signed in with `firebase login`):
+
+```bash
+python tool/firestore_backup.py backup                     # saves to backups/
+python tool/firestore_backup.py verify  backups/<file>     # summary only
+python tool/firestore_backup.py restore backups/<file>     # dry run
+python tool/firestore_backup.py restore backups/<file> --yes
+```
+
+Run a backup at least weekly and before every rules or functions deployment.
+Backup files contain personal data: keep them private. They are excluded from
+git.
