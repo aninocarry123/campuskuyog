@@ -77,6 +77,36 @@ void main() {
         expect(find.text('USG / OSA administrator access'), findsOneWidget);
       });
     }
+
+    for (final (size, scale) in [
+      (const Size(320, 568), 1.0),
+      (const Size(360, 640), 1.3),
+      (_phone, 1.0),
+    ]) {
+      testWidgets('animates in without overflow at $size, text x$scale', (
+        t,
+      ) async {
+        await _setSize(t, size);
+        await t.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: _app(const WelcomeScreen()),
+          ),
+        );
+        // The intro runs once; the ambient float loops forever, so step
+        // the clock instead of pumpAndSettle.
+        for (var i = 0; i < 20; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(t.takeException(), isNull);
+        expect(find.text('Food'), findsOneWidget);
+        expect(find.text('Printing'), findsOneWidget);
+        expect(find.text('Errands'), findsOneWidget);
+      });
+    }
   });
 
   group('Adaptive navigation', () {
