@@ -12,11 +12,17 @@ class ChatScreen extends StatefulWidget {
   final String chatId; // = errand id
   final String title;
   final String otherUid;
+
+  /// Overrides the signed-in user so tests can act as either participant.
+  @visibleForTesting
+  final String? meUid;
+
   const ChatScreen({
     super.key,
     required this.chatId,
     required this.title,
     required this.otherUid,
+    this.meUid,
   });
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -25,7 +31,8 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _text = TextEditingController();
   final _scroll = ScrollController();
-  late final String _me = AuthService.instance.currentUser!.uid;
+  late final String _me =
+      widget.meUid ?? AuthService.instance.currentUser!.uid;
   bool _sending = false;
   int _lastCount = 0;
 
@@ -55,6 +62,7 @@ class _ChatScreenState extends State<ChatScreen> {
         text: t,
       );
       _text.clear();
+      _toBottom();
     } catch (e) {
       if (mounted) showMsg(context, errText(e));
     } finally {
@@ -62,17 +70,29 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// The list is bottom-anchored (`reverse: true`), so offset 0 is the
+  /// latest message.
+  bool get _nearBottom => !_scroll.hasClients || _scroll.offset < 120;
+
   void _toBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
+      if (_scroll.hasClients && _scroll.offset > 0) {
         _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
+          0,
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeOut,
         );
       }
     });
   }
+
+  /// A timestamp separates messages more than 10 minutes apart.
+  static bool _startsTimeBlock(List<ChatMessage> msgs, int i) =>
+      i == 0 || msgs[i].createdAt - msgs[i - 1].createdAt > 600000;
+
+  /// A new bubble group starts on a sender change or a timestamp.
+  static bool _startsGroup(List<ChatMessage> msgs, int i) =>
+      _startsTimeBlock(msgs, i) || msgs[i].senderId != msgs[i - 1].senderId;
 
   @override
   Widget build(BuildContext context) {
@@ -110,11 +130,17 @@ class _ChatScreenState extends State<ChatScreen> {
                   return Center(child: Text(errText(snap.error!)));
                 }
                 if (!snap.hasData) return const Loading();
-                final msgs = snap.data!;
+                final msgs = snap.data!; // oldest → newest
                 if (msgs.length != _lastCount) {
+                  final grew = msgs.length > _lastCount;
                   _lastCount = msgs.length;
-                  _toBottom();
                   SocialService.instance.markChatRead(widget.chatId, _me);
+                  // Follow new messages only when they are mine or the
+                  // reader is already at the bottom; never yank someone
+                  // who scrolled up to read history.
+                  if (grew && (msgs.last.senderId == _me || _nearBottom)) {
+                    _toBottom();
+                  }
                 }
                 if (msgs.isEmpty) {
                   return const EmptyState(
@@ -125,61 +151,27 @@ class _ChatScreenState extends State<ChatScreen> {
                         'and never share passwords or OTPs.',
                   );
                 }
+                // `reverse` only anchors the list to the bottom edge (like
+                // Messenger): the conversation still reads oldest at the top
+                // to newest at the bottom, and it opens on the latest message.
                 return ListView.builder(
                   controller: _scroll,
-                  padding: const EdgeInsets.all(16),
+                  reverse: true,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                   itemCount: msgs.length,
-                  itemBuilder: (context, i) {
+                  itemBuilder: (context, r) {
+                    final i = msgs.length - 1 - r;
                     final m = msgs[i];
-                    final mine = m.senderId == _me;
-                    final showTime =
-                        i == 0 || m.createdAt - msgs[i - 1].createdAt > 600000;
-                    return Column(
-                      children: [
-                        if (showTime)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              fmtDateTime(m.createdAt),
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: AppColors.textMuted,
-                              ),
-                            ),
-                          ),
-                        Align(
-                          alignment: mine
-                              ? Alignment.centerRight
-                              : Alignment.centerLeft,
-                          child: Container(
-                            constraints: const BoxConstraints(maxWidth: 420),
-                            margin: const EdgeInsets.only(bottom: 6),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                            decoration: BoxDecoration(
-                              color: mine ? AppColors.primary : Colors.white,
-                              borderRadius: BorderRadius.only(
-                                topLeft: const Radius.circular(18),
-                                topRight: const Radius.circular(18),
-                                bottomLeft: Radius.circular(mine ? 18 : 4),
-                                bottomRight: Radius.circular(mine ? 4 : 18),
-                              ),
-                              border: mine
-                                  ? null
-                                  : Border.all(color: AppColors.border),
-                            ),
-                            child: Text(
-                              m.text,
-                              style: TextStyle(
-                                color: mine ? Colors.white : AppColors.text,
-                                height: 1.35,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
+                    final showTime = _startsTimeBlock(msgs, i);
+                    return _MessageRow(
+                      message: m,
+                      mine: m.senderId == _me,
+                      showTime: showTime,
+                      firstInGroup: _startsGroup(msgs, i),
+                      lastInGroup:
+                          i == msgs.length - 1 || _startsGroup(msgs, i + 1),
                     );
                   },
                 );
@@ -223,6 +215,88 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// One chat bubble, plus the timestamp above it when it opens a time block.
+/// Consecutive bubbles from the same sender sit close together and share
+/// tighter inner corners, Messenger-style.
+class _MessageRow extends StatelessWidget {
+  final ChatMessage message;
+  final bool mine;
+  final bool showTime;
+  final bool firstInGroup;
+  final bool lastInGroup;
+
+  const _MessageRow({
+    required this.message,
+    required this.mine,
+    required this.showTime,
+    required this.firstInGroup,
+    required this.lastInGroup,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const big = Radius.circular(18);
+    const small = Radius.circular(5);
+    final radius = mine
+        ? BorderRadius.only(
+            topLeft: big,
+            bottomLeft: big,
+            topRight: firstInGroup ? big : small,
+            bottomRight: lastInGroup ? big : small,
+          )
+        : BorderRadius.only(
+            topRight: big,
+            bottomRight: big,
+            topLeft: firstInGroup ? big : small,
+            bottomLeft: lastInGroup ? big : small,
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showTime)
+          Padding(
+            padding: const EdgeInsets.only(top: 14, bottom: 6),
+            child: Text(
+              fmtDateTime(message.createdAt),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textMuted,
+              ),
+            ),
+          ),
+        Padding(
+          padding: EdgeInsets.only(
+            top: firstInGroup && !showTime ? 10 : 2,
+            left: mine ? 56 : 0,
+            right: mine ? 0 : 56,
+          ),
+          child: Align(
+            alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 420),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: mine ? AppColors.primary : Colors.white,
+                borderRadius: radius,
+                border: mine ? null : Border.all(color: AppColors.border),
+              ),
+              child: Text(
+                message.text,
+                style: TextStyle(
+                  color: mine ? Colors.white : AppColors.text,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
