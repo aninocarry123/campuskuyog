@@ -107,18 +107,26 @@ Set-up (once):
 
 1. Firebase console → Project settings → Service accounts → **Generate new
    private key**.
-2. `cd netlify && npm install && netlify login && netlify deploy --prod`
-   (create a new site when asked).
-3. Netlify → Site configuration → Environment variables, scope
-   **Functions**, mark as secret:
+2. `cd netlify && npm install && netlify login`, then
+   `netlify deploy --prod --no-build --dir public --functions functions --site-name campuskuyog-push`.
+   The live site is `campuskuyog-push` (team `carry-anino`). In its
+   Access & security settings, Netlify login protection must be **off**,
+   or phones get a login page instead of the function.
+3. Netlify → campuskuyog-push → Project configuration → Environment
+   variables (all scopes, all contexts; the free plan cannot mark them
+   secret or limit them to Functions, but only team members can see them):
    - `FIREBASE_PROJECT_ID` = `project_id` from the key file
    - `FIREBASE_CLIENT_EMAIL` = `client_email`
-   - `FIREBASE_PRIVATE_KEY` = `private_key` (paste as-is, with the `
-`)
-   Then delete the key file from your computer and redeploy
-   (`netlify deploy --prod`).
-4. Put `https://<site>.netlify.app/.netlify/functions/send-push` in
-   `AppConstants.pushEndpoint` and rebuild the app.
+   - `FIREBASE_PRIVATE_KEY` = `private_key` (paste as-is, keeping each `\n`)
+   - `AWS_LAMBDA_JS_RUNTIME` = `nodejs22.x`
+   Then delete the key file from your computer and redeploy.
+4. `AppConstants.pushEndpoint` points at
+   `https://campuskuyog-push.netlify.app/.netlify/functions/send-push`.
+   A request with no or a forged sign-in must return `401 Sign in required`.
+
+To revoke the key: Firebase console → Project settings → Service accounts →
+Manage service account permissions → Keys → delete it, then generate a new
+one and replace the three variables.
 
 Tests: `cd netlify && npm test`. Uses firebase-admin 13: version 14 pulls in an
 ESM-only `jose` that Netlify's function runtime cannot load.
