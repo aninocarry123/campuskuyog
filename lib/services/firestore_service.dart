@@ -212,6 +212,15 @@ class FirestoreService {
       if (data['requesterId'] == runnerId) {
         throw StateError('You cannot accept your own errand.');
       }
+      // A screen left open past the deadline must not accept it (the rules
+      // refuse it as well).
+      final e = ErrandModel.fromMap({...data, 'id': errandId});
+      if (e.deadline <= DateTime.now().millisecondsSinceEpoch) {
+        throw StateError(
+          'This errand expired before anyone accepted it. It is no longer '
+          'available.',
+        );
+      }
       tx.update(ref, {
         'status': AppConstants.statusAccepted,
         'runnerId': runnerId,
@@ -272,10 +281,68 @@ class FirestoreService {
   Future<void> approveSpendLimit(String errandId, int newLimit) =>
       _errands.doc(errandId).update({'spendLimit': newLimit});
 
-  /// Requester cancels while the errand is awaiting approval or still open.
+  /// Requester cancels while the errand is awaiting approval, still open or
+  /// expired. The record is kept (status `cancelled`).
   Future<void> cancelErrand(String id, {String reason = ''}) => _errands
       .doc(id)
       .update({'status': AppConstants.statusCancelled, 'cancelReason': reason});
+
+  // ----------------------------------------------------------- expiry
+
+  /// Marks an open errand nobody accepted in time as `expired`. Normally the
+  /// scheduled Netlify job does this; the requester's app also does it when
+  /// they open such an errand, so they never wait for the job.
+  Future<void> markExpired(ErrandModel e) async {
+    if (e.status != AppConstants.statusPosted || !e.isExpired) return;
+    await _errands.doc(e.id).update({
+      'status': AppConstants.statusExpired,
+      'expiredAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// Reopens an expired errand to runners with a fresh time limit. Same
+  /// errand, same ID; it was already approved, so no new review is needed.
+  /// At most [AppConstants.maxRenewals] times; after that, repost it.
+  Future<void> renewErrand(String errandId, {required int minutes}) {
+    if (!AppConstants.timeLimits.contains(minutes)) {
+      throw StateError('Choose one of the offered time limits.');
+    }
+    final ref = _errands.doc(errandId);
+    return _db.runTransaction((tx) async {
+      final data = (await tx.get(ref)).data();
+      if (data == null) throw StateError('That errand no longer exists.');
+      final e = ErrandModel.fromMap({...data, 'id': errandId});
+      if (!e.isExpired) {
+        throw StateError(
+          e.isOpen
+              ? 'This errand is already open to runners.'
+              : 'Only expired errands can be renewed.',
+        );
+      }
+      if (e.repostedAs != null) {
+        throw StateError('You already reposted this errand.');
+      }
+      if (e.renewCount >= AppConstants.maxRenewals) {
+        throw StateError(
+          'This errand was renewed ${AppConstants.maxRenewals} times. '
+          'Repost it as a new errand instead.',
+        );
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      tx.update(ref, {
+        'status': AppConstants.statusPosted,
+        'timeLimitMinutes': minutes,
+        'renewedAt': now,
+        'deadlineAt': now + minutes * 60000,
+        'renewCount': e.renewCount + 1,
+      });
+    });
+  }
+
+  /// Links an expired errand to the new errand it was reposted as, so it
+  /// cannot be renewed or reposted again.
+  Future<void> markReposted(String expiredId, String newErrandId) =>
+      _errands.doc(expiredId).update({'repostedAs': newErrandId});
 
   static const int maxPinAttempts = 5;
 

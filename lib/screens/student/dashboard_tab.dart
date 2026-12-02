@@ -134,7 +134,8 @@ class DashboardTab extends StatelessWidget {
                                         e.isRunning ||
                                         e.status ==
                                             AppConstants.statusHandedOff ||
-                                        e.status == AppConstants.statusPosted ||
+                                        e.isOpen ||
+                                        e.needsRecovery ||
                                         e.isPendingReview,
                                   )
                                   .toList(),
@@ -763,7 +764,7 @@ class _RequesterSummary extends StatelessWidget {
     // Awaiting admin approval or approved but not yet accepted.
     final pending = l
         .where(
-          (e) => e.status == AppConstants.statusPosted || e.isPendingReview,
+          (e) => e.isOpen || e.isPendingReview,
         )
         .length;
     final active = l.where((e) => e.isRunning).length;
@@ -845,7 +846,8 @@ class _RequesterHome extends StatelessWidget {
         .where(
           (e) =>
               e.isPendingReview ||
-              e.status == AppConstants.statusPosted ||
+              e.isOpen ||
+              e.needsRecovery ||
               e.isRunning ||
               e.status == AppConstants.statusHandedOff ||
               e.status == AppConstants.statusDisputed,

@@ -50,6 +50,13 @@ class AppConstants {
   /// Admin took the errand down after a report.
   static const String statusRemoved = 'removed';
 
+  /// Approved and open, but no runner accepted it before the deadline.
+  /// The requester can renew, repost or cancel it.
+  static const String statusExpired = 'expired';
+
+  /// How often one errand can be renewed; after that, repost it.
+  static const int maxRenewals = 3;
+
   /// Statuses only the requester, the runner and admins may see.
   static const Set<String> hiddenStatuses = {
     statusPendingReview,
@@ -74,6 +81,7 @@ class AppConstants {
     statusDisputed,
   ];
   static const Set<String> finishedStatuses = {
+    statusExpired,
     statusApproved,
     statusRejected,
     statusFulfilled,

@@ -39,7 +39,20 @@ service cloud.firestore {
     function hidden() { return ['pending', 'declined', 'removed']; }
     // Final states; only these can be archived (AppConstants.finishedStatuses).
     function finished() {
-      return ['approved', 'rejected', 'fulfilled', 'cancelled', 'declined', 'removed'];
+      return ['expired', 'approved', 'rejected', 'fulfilled', 'cancelled', 'declined', 'removed'];
+    }
+    // When an open errand stops accepting runners (ErrandModel.deadline).
+    function deadlineOf(d) {
+      return d.get('deadlineAt', d.createdAt + d.timeLimitMinutes * 60000);
+    }
+    function pastDeadline(d) {
+      return request.time.toMillis() >= deadlineOf(d);
+    }
+    // A client timestamp close to the server's clock (no back-dating).
+    function nowish(t) {
+      return t is int
+        && t <= request.time.toMillis() + 60000
+        && t >= request.time.toMillis() - 600000;
     }
 
     // Optional text field: a string no longer than n characters.
@@ -268,9 +281,12 @@ service cloud.firestore {
       }
 
       allow update: if adminUpdate()
-        // runner accepts an open errand (first one wins; runnerId must be null)
+        // runner accepts an open errand (first one wins; runnerId must be
+        // null) before its deadline: an expired errand cannot be accepted,
+        // even from a screen left open
         || (verified()
             && resource.data.status == 'posted' && resource.data.runnerId == null
+            && !pastDeadline(resource.data)
             && resource.data.requesterId != request.auth.uid
             && request.resource.data.status == 'accepted'
             && request.resource.data.runnerId == request.auth.uid
@@ -342,10 +358,51 @@ service cloud.firestore {
             && resource.data.status == 'paid'
             && request.resource.data.status == 'hours_pending'
             && changed().hasOnly(['status']))
-        // requester cancels while awaiting approval or still open
+        // requester marks their open errand expired once its deadline passed
+        // (the scheduled Netlify job does the same for everyone)
         || (signedIn()
             && resource.data.requesterId == request.auth.uid
-            && resource.data.status in ['pending', 'posted']
+            && resource.data.status == 'posted' && resource.data.runnerId == null
+            && pastDeadline(resource.data)
+            && request.resource.data.status == 'expired'
+            && changed().hasOnly(['status', 'expiredAt'])
+            && nowish(request.resource.data.expiredAt))
+        // requester renews an expired errand: same errand, fresh deadline
+        // from one of the offered time limits, at most 3 times, never after
+        // it was reposted
+        || (verified()
+            && resource.data.requesterId == request.auth.uid
+            && resource.data.get('archived', false) == false
+            && resource.data.get('repostedAs', null) == null
+            && (resource.data.status == 'expired'
+                || (resource.data.status == 'posted'
+                    && resource.data.runnerId == null
+                    && pastDeadline(resource.data)))
+            && request.resource.data.status == 'posted'
+            && changed().hasOnly(['status', 'timeLimitMinutes', 'renewedAt',
+                                  'deadlineAt', 'renewCount'])
+            && request.resource.data.timeLimitMinutes in [15, 30, 60, 120]
+            && nowish(request.resource.data.renewedAt)
+            && request.resource.data.deadlineAt
+                 == request.resource.data.renewedAt
+                    + request.resource.data.timeLimitMinutes * 60000
+            && request.resource.data.renewCount
+                 == resource.data.get('renewCount', 0) + 1
+            && request.resource.data.renewCount <= 3)
+        // requester links an expired errand to the new errand it was
+        // reposted as (once)
+        || (signedIn()
+            && resource.data.requesterId == request.auth.uid
+            && resource.data.status == 'expired'
+            && resource.data.get('repostedAs', null) == null
+            && changed().hasOnly(['repostedAs'])
+            && request.resource.data.repostedAs is string
+            && request.resource.data.repostedAs.size() > 0
+            && request.resource.data.repostedAs.size() <= 64)
+        // requester cancels while awaiting approval, still open or expired
+        || (signedIn()
+            && resource.data.requesterId == request.auth.uid
+            && resource.data.status in ['pending', 'posted', 'expired']
             && request.resource.data.status == 'cancelled'
             && changed().hasOnly(['status', 'cancelReason']))
         // either party raises a dispute

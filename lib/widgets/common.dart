@@ -884,7 +884,15 @@ class StatusCard extends StatelessWidget {
 
 class Countdown extends StatefulWidget {
   final int endMillis;
-  const Countdown({super.key, required this.endMillis});
+
+  /// Shown once the time is up ("Expired" for open errands, "Overdue" for
+  /// errands a runner is already doing; those never expire).
+  final String endedText;
+  const Countdown({
+    super.key,
+    required this.endMillis,
+    this.endedText = 'Expired',
+  });
   @override
   State<Countdown> createState() => _CountdownState();
 }
@@ -912,7 +920,7 @@ class _CountdownState extends State<Countdown> {
     final expired = left <= 0;
     final hot = expired || left < 60000;
     final color = hot ? AppColors.danger : AppColors.textMuted;
-    String text = 'Expired';
+    String text = widget.endedText;
     if (!expired) {
       final s = left ~/ 1000;
       final mm = (s ~/ 60).toString().padLeft(2, '0');

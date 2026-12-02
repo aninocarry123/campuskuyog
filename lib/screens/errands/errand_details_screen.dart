@@ -18,6 +18,7 @@ import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/errand_widgets.dart';
 import '../inbox/chat_screen.dart';
+import 'expired_errand_card.dart';
 import '../qr/handoff.dart';
 import '../ratings/rating_screens.dart';
 import 'errand_actions.dart';
@@ -142,7 +143,9 @@ class _Details extends StatelessWidget {
           ),
         );
       }
-      if (s == AppConstants.statusPosted) {
+      if (e.isExpired) {
+        out.add(ExpiredErrandCard(errand: e, student: me));
+      } else if (s == AppConstants.statusPosted) {
         out.add(
           InfoBox.text(
             'Waiting for a runner. You will be notified when someone accepts.',
@@ -195,6 +198,15 @@ class _Details extends StatelessWidget {
       if (s == AppConstants.statusPaid) out.add(LogHoursPanel(errand: e));
     }
 
+    if (!_isRequester && e.isExpired) {
+      out.add(
+        InfoBox.text(
+          'This errand expired before anyone accepted it. It is no longer '
+          'available.',
+          icon: Icons.timer_off_outlined,
+        ),
+      );
+    }
     if (s == AppConstants.statusRemoved && (_isRequester || _isRunner)) {
       out.add(
         InfoBox.text(
@@ -287,16 +299,20 @@ class _HeaderCard extends StatelessWidget {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              StatusPill(e.status),
+              StatusPill(e.displayStatus),
               Pill(roleLabel, AppColors.primary),
-              if (e.urgency != AppConstants.urgencyWait)
+              if (e.urgency != AppConstants.urgencyWait && !e.isExpired)
                 Pill(urgencyLabel(e.urgency), urgencyColor(e.urgency)),
-              if (e.isOpen || e.isRunning) Countdown(endMillis: e.deadline),
+              if (e.isOpen) Countdown(endMillis: e.deadline),
+              // A runner already has it: past the time limit it is late,
+              // not expired.
+              if (e.isRunning)
+                Countdown(endMillis: e.deadline, endedText: 'Overdue'),
             ],
           ),
           const SizedBox(height: 10),
           Text(
-            statusHelp(e.status),
+            statusHelp(e.displayStatus),
             style: const TextStyle(fontSize: 13, color: AppColors.textMuted),
           ),
         ],

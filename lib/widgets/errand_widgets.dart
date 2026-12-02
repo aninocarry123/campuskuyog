@@ -220,7 +220,7 @@ class ErrandCard extends StatelessWidget {
                     ],
                     if (showStatus) ...[
                       const SizedBox(height: 6),
-                      StatusPill(e.status),
+                      StatusPill(e.displayStatus),
                     ],
                   ],
                 ),

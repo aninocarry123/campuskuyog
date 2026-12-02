@@ -210,6 +210,8 @@ String statusLabel(String s) {
       return 'Cancelled';
     case AppConstants.statusDisputed:
       return 'Disputed';
+    case AppConstants.statusExpired:
+      return 'Expired';
   }
   return s;
 }
@@ -246,6 +248,9 @@ String statusHelp(String s) {
       return 'This request was cancelled.';
     case AppConstants.statusDisputed:
       return 'A dispute was raised. USG/OSA will review it.';
+    case AppConstants.statusExpired:
+      return 'No runner accepted it before the deadline. Renew, repost or '
+          'cancel it.';
   }
   return s;
 }
@@ -265,6 +270,8 @@ Color statusColor(String s) {
       return AppColors.danger;
     case AppConstants.statusPendingReview:
       return AppColors.warning;
+    case AppConstants.statusExpired:
+      return AppColors.textMuted;
     case AppConstants.statusPosted:
       return AppColors.primary;
     case AppConstants.statusInProgress:

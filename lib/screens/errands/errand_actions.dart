@@ -36,6 +36,15 @@ Future<bool> acceptWithConfirm(
     showMsg(context, 'Finish your current errand before accepting another.');
     return false;
   }
+  if (!e.isOpen) {
+    showMsg(
+      context,
+      e.isExpired
+          ? 'This errand expired before anyone accepted it.'
+          : 'This errand is no longer open.',
+    );
+    return false;
+  }
   final ok = await confirmDialog(
     context,
     title: 'Accept this errand?',

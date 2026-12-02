@@ -28,13 +28,15 @@ class MyErrandsTab extends StatelessWidget {
       'Active',
       (e) =>
           e.isPendingReview ||
-          e.status == AppConstants.statusPosted ||
+          e.isOpen ||
+          e.needsRecovery ||
           e.isRunning ||
           e.status == AppConstants.statusHandedOff ||
           e.status == AppConstants.statusDisputed,
     ),
     ('Awaiting approval', (e) => e.isPendingReview),
-    ('Open', (e) => e.status == AppConstants.statusPosted),
+    ('Open', (e) => e.isOpen),
+    ('Expired', (e) => e.isExpired),
     ('Accepted', (e) => e.status == AppConstants.statusAccepted),
     (
       'In progress',

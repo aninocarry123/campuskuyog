@@ -44,6 +44,14 @@ class ErrandModel {
   final String disputeReason;
   final String cancelReason;
 
+  /// Expiry and recovery history (see [isExpired]).
+  final int? expiredAt;
+  final int? renewedAt;
+  final int renewCount;
+
+  /// Id of the new errand this expired one was reposted as.
+  final String? repostedAs;
+
   /// Admin who approved / declined / removed the errand, and when.
   final String? reviewedBy;
   final int? reviewedAt;
@@ -83,6 +91,10 @@ class ErrandModel {
     this.completedAt,
     this.disputeReason = '',
     this.cancelReason = '',
+    this.expiredAt,
+    this.renewedAt,
+    this.renewCount = 0,
+    this.repostedAs,
     this.reviewedBy,
     this.reviewedAt,
     this.reviewNote = '',
@@ -100,8 +112,32 @@ class ErrandModel {
 
   bool get involvesPurchase => spendLimit > 0 || itemCost > 0;
 
+  /// Open to runners: approved, not taken, not archived and before its
+  /// deadline. (The Firestore rules refuse late accepts too.)
   bool get isOpen =>
-      status == AppConstants.statusPosted && runnerId == null && !archived;
+      status == AppConstants.statusPosted &&
+      runnerId == null &&
+      !archived &&
+      deadline > DateTime.now().millisecondsSinceEpoch;
+
+  /// Nobody accepted it in time. Either already marked `expired`, or still
+  /// `posted` past its deadline and not yet marked. Accepted and running
+  /// errands never expire.
+  bool get isExpired =>
+      status == AppConstants.statusExpired ||
+      (status == AppConstants.statusPosted &&
+          runnerId == null &&
+          deadline <= DateTime.now().millisecondsSinceEpoch);
+
+  /// Expired and the requester has not reposted or cancelled it yet.
+  bool get needsRecovery => isExpired && repostedAs == null && !archived;
+
+  bool get canRenew =>
+      needsRecovery && renewCount < AppConstants.maxRenewals;
+
+  /// The status to show: an unmarked late errand already shows "Expired".
+  String get displayStatus =>
+      isExpired ? AppConstants.statusExpired : status;
 
   /// Waiting for USG/OSA approval; not visible to runners yet.
   bool get isPendingReview => status == AppConstants.statusPendingReview;
@@ -150,6 +186,10 @@ class ErrandModel {
     'deliveredAt': deliveredAt,
     'completedAt': completedAt,
     'disputeReason': disputeReason,
+    'expiredAt': expiredAt,
+    'renewedAt': renewedAt,
+    'renewCount': renewCount,
+    'repostedAs': repostedAs,
     'cancelReason': cancelReason,
     // Review fields are written only by the admin approve / decline /
     // remove actions; the rules reject a new errand that carries them.
@@ -188,6 +228,10 @@ class ErrandModel {
     deliveredAt: _int(map['deliveredAt']),
     completedAt: _int(map['completedAt']),
     disputeReason: map['disputeReason'] ?? '',
+    expiredAt: _int(map['expiredAt']),
+    renewedAt: _int(map['renewedAt']),
+    renewCount: (map['renewCount'] ?? 0).toInt(),
+    repostedAs: map['repostedAs'] as String?,
     cancelReason: map['cancelReason'] ?? '',
     reviewedBy: map['reviewedBy'],
     reviewedAt: _int(map['reviewedAt']),

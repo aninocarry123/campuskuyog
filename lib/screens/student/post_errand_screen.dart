@@ -14,7 +14,11 @@ import '../errands/errand_actions.dart';
 
 class PostErrandScreen extends StatefulWidget {
   final StudentModel student;
-  const PostErrandScreen({super.key, required this.student});
+
+  /// An expired errand to repost: its details fill the form, and once the
+  /// new errand is created the old one is linked to it.
+  final ErrandModel? repostOf;
+  const PostErrandScreen({super.key, required this.student, this.repostOf});
   @override
   State<PostErrandScreen> createState() => _PostErrandScreenState();
 }
@@ -41,6 +45,23 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
   @override
   void initState() {
     super.initState();
+    final r = widget.repostOf;
+    if (r != null) {
+      _title.text = r.title;
+      _details.text = r.details;
+      _pickup.text = r.pickup;
+      _dropoff.text = r.dropoff;
+      _notes.text = r.instructions;
+      _cost.text = r.itemCost > 0 ? '${r.itemCost}' : '';
+      _limit.text = r.spendLimit > 0 ? '${r.spendLimit}' : '';
+      _reward.text = '${r.serviceFee}';
+      if (AppConstants.categories.contains(r.category)) _category = r.category;
+      _urgency = r.urgency;
+      _receipt = r.receiptRequired;
+      if (AppConstants.timeLimits.contains(r.timeLimitMinutes)) {
+        _minutes = r.timeLimitMinutes;
+      }
+    }
     for (final c in [_title, _pickup, _dropoff, _cost, _limit, _reward]) {
       c.addListener(_refresh);
     }
@@ -158,6 +179,13 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
         timeLimitMinutes: _limitMinutes,
         deadlineAt: _deadlineMs,
       );
+      final original = widget.repostOf;
+      if (original != null) {
+        // Link the expired errand so it cannot be renewed or reposted again.
+        await FirestoreService.instance
+            .markReposted(original.id, created.id)
+            .catchError((Object _) {});
+      }
       if (!mounted) return;
       showMsg(
         context,
@@ -533,7 +561,9 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       onPressed: _submit,
     );
     return AppShell(
-      title: 'Post new errand',
+      title: widget.repostOf == null
+          ? 'Post new errand'
+          : 'Repost ${widget.repostOf!.number}',
       showBack: true,
       maxWidth: 1100,
       body: Form(

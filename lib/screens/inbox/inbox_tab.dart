@@ -183,6 +183,7 @@ class NotificationList extends StatelessWidget {
     'dispute' => (Icons.gavel_rounded, AppColors.danger),
     'verification' => (Icons.verified_user_outlined, AppColors.primary),
     'new_errand' => (Icons.campaign_outlined, AppColors.accentDark),
+    'expired' => (Icons.timer_off_outlined, AppColors.warning),
     _ => (Icons.notifications_none_rounded, AppColors.primary),
   };
 

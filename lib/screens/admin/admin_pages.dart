@@ -779,7 +779,8 @@ class ErrandManagementPage extends StatelessWidget {
           filters: [
             ('All', (e) => true),
             ('Pending', (e) => e.isPendingReview),
-            ('Approved', (e) => e.status == AppConstants.statusPosted),
+            ('Open', (e) => e.isOpen),
+            ('Expired', (e) => e.isExpired),
             ('Rejected', (e) => e.status == AppConstants.statusDeclined),
             ('Reported', (e) => reported.containsKey(e.id)),
             ('Removed', (e) => e.status == AppConstants.statusRemoved),

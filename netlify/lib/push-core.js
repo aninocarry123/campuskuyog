@@ -224,4 +224,12 @@ async function handlePush(req, deps) {
   }
 }
 
-module.exports = { handlePush, PushError, prefKey, MAX_AGE_MS };
+module.exports = {
+  handlePush,
+  PushError,
+  prefKey,
+  wants,
+  sendToUser,
+  androidPart,
+  MAX_AGE_MS,
+};
