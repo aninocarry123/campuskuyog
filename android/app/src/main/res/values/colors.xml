@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CampusKuyog deep green (AppColors.primary), used to tint notifications. -->
+    <color name="notification_color">#125B53</color>
+</resources>

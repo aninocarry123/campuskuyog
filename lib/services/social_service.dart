@@ -3,15 +3,18 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../models/errand_model.dart';
 import '../models/social_models.dart';
+import 'dart:async';
+
 import '../utils/app_constants.dart';
 import 'firestore_service.dart';
+import 'push_service.dart';
 
 /// Notifications, messaging, ratings, reports and verification records.
 ///
 /// Notifications are written by the acting client into the recipient's
-/// in-app inbox. Device push notifications need Firebase Cloud Messaging
-/// plus a Cloud Function that fans these documents out to device tokens;
-/// that backend piece is not part of this app.
+/// in-app inbox. Once a message or notification is saved, [PushService]
+/// asks the Netlify push function (netlify/) to send it to the other
+/// person's phone.
 class SocialService {
   SocialService._();
   static final SocialService instance = SocialService._();
@@ -59,6 +62,10 @@ class SocialService {
           createdAt: _now,
         ).toMap(),
       );
+      // Chat messages are pushed per message (see sendMessage).
+      if (type != 'message') {
+        unawaited(PushService.instance.pushNotification(ref.id));
+      }
     } catch (_) {}
   }
 
@@ -101,6 +108,12 @@ class SocialService {
     });
   }
 
+  Future<ChatThread?> getChat(String chatId) async {
+    final d = await _chats.doc(chatId).get();
+    final data = d.data();
+    return data == null ? null : ChatThread.fromMap(d.id, data);
+  }
+
   Stream<List<ChatThread>> watchChats(String uid) => _chats
       .where('participants', arrayContains: uid)
       .snapshots()
@@ -133,7 +146,8 @@ class SocialService {
     final prev = (await _chats.doc(chatId).get()).data();
     final firstInBurst = prev == null || prev['lastSender'] != senderId;
     final batch = _db.batch();
-    batch.set(_chats.doc(chatId).collection('messages').doc(), {
+    final msgRef = _chats.doc(chatId).collection('messages').doc();
+    batch.set(msgRef, {
       'senderId': senderId,
       'text': t.length > 1000 ? t.substring(0, 1000) : t,
       'createdAt': now,
@@ -145,6 +159,9 @@ class SocialService {
       'readAt.$senderId': now,
     });
     await batch.commit();
+    // Only a saved message is pushed (a failed commit throws above). Every
+    // message is pushed; the phone shows one notification per chat.
+    unawaited(PushService.instance.pushMessage(chatId, msgRef.id));
     if (firstInBurst) {
       await notify(
         toUid: toUid,

@@ -152,6 +152,11 @@ class AppConstants {
   /// (Android/iOS are unaffected; the in-app inbox always works).
   static const String webPushVapidKey = '';
 
+  /// Netlify Function that sends phone push notifications (netlify/).
+  /// Empty = no phone push; in-app notifications still work.
+  static const String pushEndpoint =
+      'https://campuskuyog-push.netlify.app/.netlify/functions/send-push';
+
   /// QR payload prefix: `ck:errandId:pin`
   static const String qrPrefix = 'ck';
 

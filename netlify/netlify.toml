@@ -1,0 +1,9 @@
+# CampusKuyog push backend (Netlify Functions, free plan).
+# Deploy from this folder:  netlify deploy --prod
+[build]
+  publish = "public"
+  functions = "functions"
+
+[functions]
+  node_bundler = "esbuild"
+  external_node_modules = ["firebase-admin"]

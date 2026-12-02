@@ -1,0 +1,14 @@
+{
+  "name": "campuskuyog-push",
+  "private": true,
+  "description": "Sends CampusKuyog phone push notifications (FCM) from Netlify Functions.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/push-core.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.10.0"
+  }
+}

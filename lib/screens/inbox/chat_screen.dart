@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/social_models.dart';
 import '../../services/auth_service.dart';
+import '../../services/push_service.dart';
 import '../../services/social_service.dart';
 import '../../utils/app_colors.dart';
 import '../../utils/ui.dart';
@@ -40,10 +41,12 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     SocialService.instance.markChatRead(widget.chatId, _me);
+    PushService.instance.enterChat(widget.chatId);
   }
 
   @override
   void dispose() {
+    PushService.instance.leaveChat(widget.chatId);
     SocialService.instance.markChatRead(widget.chatId, _me);
     _text.dispose();
     _scroll.dispose();
@@ -298,5 +301,34 @@ class _MessageRow extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// Opens the conversation [chatId] for [uid] (used when a message
+/// notification is tapped). Shows a message if the chat is not available.
+Future<void> openChatById(
+  BuildContext context,
+  String chatId,
+  String uid,
+) async {
+  try {
+    final c = await SocialService.instance.getChat(chatId);
+    if (!context.mounted) return;
+    if (c == null || !c.participants.contains(uid)) {
+      showMsg(context, 'This conversation is no longer available.');
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(
+          chatId: c.id,
+          title: '${c.errandNumber} · ${c.errandTitle}',
+          otherUid: c.participants.firstWhere((p) => p != uid, orElse: () => ''),
+        ),
+      ),
+    );
+  } catch (e) {
+    if (context.mounted) showMsg(context, errText(e));
   }
 }

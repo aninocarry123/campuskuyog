@@ -21,7 +21,7 @@ misuse.
 | Profile: view, edit, photo, privacy settings | `screens/student/profile_tab.dart`, `settings_screens.dart` |
 | Errands: post, edit, cancel, delete, QR / PIN handoff | `screens/student/post_errand_screen.dart`, `screens/errands/`, `screens/qr/` |
 | Search and filtering | dashboard feed, My Errands, admin tables (`widgets/admin_table.dart`) |
-| Notifications: in-app and push | `services/push_service.dart`, `functions/index.js` |
+| Notifications: in-app and phone push | `services/push_service.dart`, `netlify/functions/` |
 | Reports and summaries | admin **Reports**, **Transactions**, **Analytics** and **Ratings** pages |
 | Logout | profile tab, student and admin menus |
 
@@ -86,6 +86,42 @@ the Play Store, create an upload key and set `signingConfig` in
 firebase deploy --only firestore:rules
 firebase deploy --only functions
 ```
+
+## Phone push notifications (Netlify)
+
+The project stays on the free Spark plan, so pushes are sent by a Netlify
+Function (`netlify/functions/send-push.js`) instead of Cloud Functions.
+
+1. The app saves a chat message (or an in-app notification) in Firestore.
+2. Only after the save succeeds, it calls the function with the record's id
+   and the user's Firebase ID token.
+3. The function verifies the token, checks that the sender wrote the record
+   and (for chats) is one of the two participants, skips it if the
+   recipient turned the setting off, pushes it to the recipient's devices
+   once (`pushedAt`), and deletes dead device tokens.
+
+The Firebase service account is stored only in Netlify environment
+variables, never in the app or in git.
+
+Set-up (once):
+
+1. Firebase console → Project settings → Service accounts → **Generate new
+   private key**.
+2. `cd netlify && npm install && netlify login && netlify deploy --prod`
+   (create a new site when asked).
+3. Netlify → Site configuration → Environment variables, scope
+   **Functions**, mark as secret:
+   - `FIREBASE_PROJECT_ID` = `project_id` from the key file
+   - `FIREBASE_CLIENT_EMAIL` = `client_email`
+   - `FIREBASE_PRIVATE_KEY` = `private_key` (paste as-is, with the `
+`)
+   Then delete the key file from your computer and redeploy
+   (`netlify deploy --prod`).
+4. Put `https://<site>.netlify.app/.netlify/functions/send-push` in
+   `AppConstants.pushEndpoint` and rebuild the app.
+
+Tests: `cd netlify && npm test`. Uses firebase-admin 13: version 14 pulls in an
+ESM-only `jose` that Netlify's function runtime cannot load.
 
 ## Backup and recovery
 

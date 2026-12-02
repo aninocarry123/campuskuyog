@@ -682,8 +682,11 @@ class NotificationSettingsScreen extends StatelessWidget {
                 ),
               ),
               InfoBox.text(
-                'These control in-app alerts. Phone push notifications require '
-                'Firebase Cloud Messaging to be set up by the campus admins.',
+                'These settings apply to your account on every phone you sign '
+                'in on, both for phone notifications and in-app alerts. Phone '
+                'notifications also need notification permission for '
+                'CampusKuyog in your phone\'s Settings. Message previews show '
+                'the sender\'s first name and the start of the message.',
               ),
             ],
           );

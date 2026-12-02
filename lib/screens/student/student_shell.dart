@@ -16,6 +16,7 @@ import '../../widgets/adaptive_nav.dart';
 import '../../widgets/common.dart';
 import '../../widgets/student_avatar.dart';
 import '../errands/errand_actions.dart';
+import '../inbox/chat_screen.dart';
 import '../inbox/inbox_tab.dart';
 import 'dashboard_tab.dart';
 import 'my_errands_tab.dart';
@@ -53,8 +54,13 @@ class _StudentShellState extends State<StudentShell> {
     final social = SocialService.instance;
     PushService.instance.register(_uid);
     _subs.add(
-      PushService.instance.openedErrands.listen((id) {
-        if (mounted) openErrand(context, id);
+      PushService.instance.onOpened((t) {
+        if (!mounted) return;
+        if (t.isChat) {
+          openChatById(context, t.id, _uid);
+        } else {
+          openErrand(context, t.id);
+        }
       }),
     );
     _subs.add(social.watchNotifications(_uid).listen(_onNotifications));
@@ -76,9 +82,14 @@ class _StudentShellState extends State<StudentShell> {
       _notifsPrimed = true;
       return;
     }
+    final push = PushService.instance;
     for (final n in fresh.where((n) => !n.read).take(1)) {
       final key = n.type == 'message' ? 'message' : 'errand';
       if (_student != null && !_student!.wantsNotif(key)) continue;
+      // The phone already shows it as a push notification.
+      if (push.handlesForeground) continue;
+      // Already reading that chat.
+      if (n.type == 'message' && n.errandId == push.activeChatId) continue;
       _toast(n.title, n.body, n.errandId);
     }
   }
