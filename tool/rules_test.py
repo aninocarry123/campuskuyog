@@ -122,6 +122,12 @@ def upd(old, **changes):
     return d
 
 
+def archive(old, by='admin1', at=NOW_MS):
+    """What FirestoreService.archiveErrand writes."""
+    return upd(old, archived=True, archivedAt=at, archivedBy=by, details='',
+               instructions='', requesterId='', runnerId=None)
+
+
 ALLOW, DENY = 'ALLOW', 'DENY'
 pin_ok = m_get('errands/e1/private/pin',
                {'pin': '123456', 'expiresAt': '2026-11-28T10:05:00Z'})
@@ -398,10 +404,44 @@ CASES = [
          'run', resource=posted,
          new=review(posted, 'removed', 'x', 'run'),
          mocks=[log_after('remove_errand', admin='run')]),
-    case('admin archives a declined errand', ALLOW, 'update', 'errands/e1',
+    case('archive: admin archives a declined errand', ALLOW, 'update',
+         'errands/e1', 'admin1', resource=declined,
+         new=archive(declined)),
+    case('archive: settled errand', ALLOW, 'update', 'errands/e1', 'admin1',
+         resource=errand('fulfilled', runner='run'),
+         new=archive(errand('fulfilled', runner='run'))),
+    case('archive: running errand is refused', DENY, 'update', 'errands/e1',
+         'admin1', resource=errand('in_progress', runner='run'),
+         new=archive(errand('in_progress', runner='run'))),
+    case('archive: open errand is refused', DENY, 'update', 'errands/e1',
+         'admin1', resource=posted, new=archive(posted)),
+    case('archive: student cannot archive', DENY, 'update', 'errands/e1',
+         'req', resource=declined, new=archive(declined, by='req')),
+    case('archive: must name the archiving admin', DENY, 'update',
+         'errands/e1', 'admin1', resource=declined,
+         new=archive(declined, by='admin2')),
+    case('archive: cannot be backdated', DENY, 'update', 'errands/e1',
          'admin1', resource=declined,
-         new=upd(declined, archived=True, details='', requesterId='',
-                 runnerId=None)),
+         new=archive(declined, at=NOW_MS - 86400000)),
+    case('archive: personal details must be cleared', DENY, 'update',
+         'errands/e1', 'admin1', resource=declined,
+         new=upd(archive(declined), requesterId='req')),
+    case('archive: cannot change the status while archiving', DENY,
+         'update', 'errands/e1', 'admin1', resource=declined,
+         new=upd(archive(declined), status='posted')),
+    case('archive: cannot archive twice', DENY, 'update', 'errands/e1',
+         'admin1', resource=archive(declined),
+         new=upd(archive(declined), archivedAt=NOW_MS + 1)),
+    case('archive: archived record cannot be unarchived', DENY, 'update',
+         'errands/e1', 'admin1', resource=archive(declined),
+         new=upd(archive(declined), archived=False)),
+    case('archive: archived record cannot be edited', DENY, 'update',
+         'errands/e1', 'admin1',
+         resource=archive(errand('fulfilled', runner='run')),
+         new=upd(archive(errand('fulfilled', runner='run')),
+                 status='approved')),
+    case('archive: admin can still delete an archived record', ALLOW,
+         'delete', 'errands/e1', 'admin1', resource=archive(declined)),
     case('post: create private PIN', ALLOW, 'create',
          'errands/e1/private/pin', 'req',
          new={'pin': '123456', 'expiresAt': NOW},

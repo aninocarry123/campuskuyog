@@ -11,6 +11,7 @@ import '../../utils/app_constants.dart';
 import '../../utils/ui.dart';
 import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
+import 'archived_errand_screen.dart';
 import 'student_trace_screen.dart';
 
 class AdminData {
@@ -530,10 +531,27 @@ class AdminErrands extends StatelessWidget {
                       child: CustomButton(
                         label: 'Archive',
                         outlined: true,
-                        onPressed: () => _guard(
-                          context,
-                          () => FirestoreService.instance.archiveErrand(e.id),
-                        ),
+                        // Only finished errands can be archived.
+                        onPressed: FirestoreService.canArchive(e)
+                            ? () async {
+                                final ok = await confirmDialog(
+                                  context,
+                                  title: 'Archive ${e.number}?',
+                                  message:
+                                      'The requester, runner and errand notes '
+                                      'are removed. This cannot be undone.',
+                                  confirm: 'Archive',
+                                );
+                                if (!ok || !context.mounted) return;
+                                await _guard(
+                                  context,
+                                  () => FirestoreService.instance.archiveErrand(
+                                    e,
+                                    adminId: data.adminUid,
+                                  ),
+                                );
+                              }
+                            : null,
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -556,25 +574,136 @@ class AdminErrands extends StatelessWidget {
 
 // ---------------------------------------------------------------- Database
 
-class AdminDatabase extends StatelessWidget {
+/// Storage use, "Archive all finished errands" and the archived records.
+/// Rendered as part of the System Settings page (not its own scroll view).
+class AdminDatabase extends StatefulWidget {
   final AdminData data;
   const AdminDatabase({super.key, required this.data});
 
   @override
+  State<AdminDatabase> createState() => _AdminDatabaseState();
+}
+
+enum _ArchivedWithin { any, week, month, year }
+
+class _AdminDatabaseState extends State<AdminDatabase> {
+  final _search = TextEditingController();
+  String? _category;
+  String? _status;
+  _ArchivedWithin _within = _ArchivedWithin.any;
+  bool _newestFirst = true;
+  bool _archiving = false;
+  late final Stream<List<Map<String, dynamic>>> _admins =
+      FirestoreService.instance.watchAdmins();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  bool get _filtering =>
+      _search.text.trim().isNotEmpty ||
+      _category != null ||
+      _status != null ||
+      _within != _ArchivedWithin.any;
+
+  void _clearFilters() => setState(() {
+    _search.clear();
+    _category = null;
+    _status = null;
+    _within = _ArchivedWithin.any;
+  });
+
+  List<ErrandModel> _visible(List<ErrandModel> archived) {
+    final q = _search.text.trim().toUpperCase();
+    final now = DateTime.now();
+    final since = switch (_within) {
+      _ArchivedWithin.any => null,
+      _ArchivedWithin.week => now.subtract(const Duration(days: 7)),
+      _ArchivedWithin.month => now.subtract(const Duration(days: 30)),
+      _ArchivedWithin.year => now.subtract(const Duration(days: 365)),
+    }?.millisecondsSinceEpoch;
+    final out = archived.where((e) {
+      if (q.isNotEmpty && !e.number.toUpperCase().contains(q)) return false;
+      if (_category != null && e.category != _category) return false;
+      if (_status != null && e.status != _status) return false;
+      // Records archived before dates were saved have no archive date, so
+      // they never match a date filter.
+      if (since != null && (e.archivedAt == null || e.archivedAt! < since)) {
+        return false;
+      }
+      return true;
+    }).toList();
+    // Undated (older) archives sort by creation date, after dated ones.
+    int key(ErrandModel e) => e.archivedAt ?? e.createdAt;
+    out.sort(
+      (a, b) => _newestFirst ? key(b).compareTo(key(a)) : key(a).compareTo(key(b)),
+    );
+    return out;
+  }
+
+  Future<void> _archiveAll(List<ErrandModel> finished) async {
+    if (_archiving || finished.isEmpty) return;
+    final n = finished.length;
+    final ok = await confirmDialog(
+      context,
+      title: 'Archive $n finished errand${n == 1 ? '' : 's'}?',
+      message:
+          'Requester, runner and errand notes are removed from '
+          '${n == 1 ? 'this record' : 'these records'}. Category, places, '
+          'amounts, status and dates are kept. Payment records and '
+          'recognition hours are not changed. This cannot be undone.',
+      confirm: 'Archive $n',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _archiving = true);
+    try {
+      final done = await FirestoreService.instance.archiveMany(
+        finished,
+        adminId: widget.data.adminUid,
+      );
+      if (mounted) {
+        showMsg(context, 'Archived $done errand${done == 1 ? '' : 's'}.');
+      }
+    } catch (e) {
+      if (mounted) showMsg(context, errText(e));
+    } finally {
+      if (mounted) setState(() => _archiving = false);
+    }
+  }
+
+  void _open(ErrandModel e, Map<String, String> adminNames) {
+    final by = e.archivedBy;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ArchivedErrandScreen(
+          errand: e,
+          tx: widget.data.tx[e.id],
+          archivedByName: by == null
+              ? null
+              : by == widget.data.adminUid
+              ? 'you'
+              : adminNames[by],
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final data = widget.data;
     final live = data.errands.where((e) => !e.archived).toList();
     final archived = data.errands.where((e) => e.archived).toList();
     const cap = AppConstants.errandCapacity;
     final ratio = (live.length / cap).clamp(0.0, 1.0);
-    final finished = live
-        .where((e) => AppConstants.finishedStatuses.contains(e.status))
-        .map((e) => e.id)
-        .toList();
+    final finished = live.where(FirestoreService.canArchive).toList();
+    final shown = _visible(archived);
+    final statuses = {for (final e in archived) e.status}.toList()..sort();
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Heading(tag: 'Admin', title: 'Database storage'),
         CardBox(
           padding: const EdgeInsets.all(18),
           child: Column(
@@ -596,7 +725,8 @@ class AdminDatabase extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          '${(ratio * 100).round()}% used',
+                          '${(ratio * 100).round()}% used · '
+                          '${finished.length} finished, ready to archive',
                           style: const TextStyle(
                             fontSize: 12.5,
                             color: AppColors.textMuted,
@@ -612,7 +742,7 @@ class AdminDatabase extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
                 child: LinearProgressIndicator(
                   value: ratio,
-                  minHeight: 12,
+                  minHeight: 10,
                   color: ratio >= 0.8 ? AppColors.warning : AppColors.primary,
                   backgroundColor: AppColors.border,
                 ),
@@ -626,19 +756,21 @@ class AdminDatabase extends StatelessWidget {
             tone: InfoTone.warning,
           ),
         CustomButton(
-          label: 'Archive all finished errands',
+          label: finished.isEmpty
+              ? 'No finished errands to archive'
+              : 'Archive ${finished.length} finished errand'
+                    '${finished.length == 1 ? '' : 's'}',
           icon: Icons.archive_outlined,
-          onPressed: finished.isEmpty
-              ? null
-              : () => _guard(
-                  context,
-                  () => FirestoreService.instance.archiveMany(finished),
-                ),
+          isLoading: _archiving,
+          onPressed: finished.isEmpty ? null : () => _archiveAll(finished),
         ),
         const SizedBox(height: 12),
         InfoBox.text(
-          'Archive keeps only category, status, hours and date. Names, IDs and other details are removed. '
-          'Delete removes a record completely. Personal details show only if the student allowed it, and admins must ask first.',
+          'Archiving removes the requester, the runner and the errand notes. '
+          'It keeps the errand ID, category, places, amounts, status and '
+          'dates for records. Only finished errands can be archived, and '
+          'archived records cannot be edited. Delete removes a record '
+          'completely.',
         ),
         SectionLabel('Archived (${archived.length})'),
         if (archived.isEmpty)
@@ -646,39 +778,252 @@ class AdminDatabase extends StatelessWidget {
             child: EmptyState(
               icon: Icons.archive_outlined,
               title: 'Nothing archived',
-              message: 'Archived errands will be listed here.',
+              message:
+                  'Finished errands you archive will be listed here. Tap '
+                  'one to see its record and activity log.',
+            ),
+          )
+        else ...[
+          TextField(
+            controller: _search,
+            onChanged: (_) => setState(() {}),
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              hintText: 'Search by errand ID, e.g. E1008',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => setState(_search.clear),
+                    ),
             ),
           ),
-        for (final e in archived)
-          CardBox(
+          const SizedBox(height: 10),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                IconBadge(categoryIcon(e.category), size: 40),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${e.number} · ${e.category}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      Text(
-                        '${fmtDate(e.createdAt)}'
-                        '${(data.tx[e.id]?.hoursEarned ?? 0) > 0 ? ' · ${fmtHours(data.tx[e.id]!.hoursEarned)} hr' : ''}',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
+                _FilterMenu<String?>(
+                  label: _category ?? 'All categories',
+                  active: _category != null,
+                  options: [
+                    (null, 'All categories'),
+                    for (final c in AppConstants.categories) (c, c),
+                  ],
+                  onSelected: (v) => setState(() => _category = v),
                 ),
-                StatusPill(e.status),
+                _FilterMenu<String?>(
+                  label: _status == null ? 'All statuses' : statusLabel(_status!),
+                  active: _status != null,
+                  options: [
+                    (null, 'All statuses'),
+                    for (final s in statuses) (s, statusLabel(s)),
+                  ],
+                  onSelected: (v) => setState(() => _status = v),
+                ),
+                _FilterMenu<_ArchivedWithin>(
+                  label: switch (_within) {
+                    _ArchivedWithin.any => 'Any date',
+                    _ArchivedWithin.week => 'Last 7 days',
+                    _ArchivedWithin.month => 'Last 30 days',
+                    _ArchivedWithin.year => 'Last 12 months',
+                  },
+                  active: _within != _ArchivedWithin.any,
+                  options: const [
+                    (_ArchivedWithin.any, 'Any date'),
+                    (_ArchivedWithin.week, 'Archived in the last 7 days'),
+                    (_ArchivedWithin.month, 'Archived in the last 30 days'),
+                    (_ArchivedWithin.year, 'Archived in the last 12 months'),
+                  ],
+                  onSelected: (v) => setState(() => _within = v),
+                ),
+                _FilterMenu<bool>(
+                  label: _newestFirst ? 'Newest first' : 'Oldest first',
+                  icon: Icons.swap_vert_rounded,
+                  active: false,
+                  options: const [
+                    (true, 'Newest first'),
+                    (false, 'Oldest first'),
+                  ],
+                  onSelected: (v) => setState(() => _newestFirst = v),
+                ),
               ],
             ),
           ),
+          if (_filtering)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${shown.length} of ${archived.length} shown',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _clearFilters,
+                  child: const Text('Clear filters'),
+                ),
+              ],
+            ),
+          const SizedBox(height: 8),
+          if (shown.isEmpty)
+            const CardBox(
+              child: EmptyState(
+                icon: Icons.search_off_rounded,
+                title: 'No matching records',
+                message: 'Try another errand ID or clear the filters.',
+              ),
+            )
+          else
+            StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _admins,
+              builder: (context, snap) {
+                final names = {
+                  for (final a in snap.data ?? const <Map<String, dynamic>>[])
+                    '${a['uid']}': '${a['fullName'] ?? a['email'] ?? 'an admin'}',
+                };
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final e in shown)
+                      _ArchivedCard(errand: e, onTap: () => _open(e, names)),
+                  ],
+                );
+              },
+            ),
+        ],
       ],
     );
   }
+}
+
+class _ArchivedCard extends StatelessWidget {
+  final ErrandModel errand;
+  final VoidCallback onTap;
+  const _ArchivedCard({required this.errand, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final e = errand;
+    final at = e.archivedAt;
+    return Semantics(
+      button: true,
+      label: 'Open archived errand ${e.number}',
+      child: CardBox(
+        padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
+        margin: const EdgeInsets.only(bottom: 10),
+        onTap: onTap,
+        child: Row(
+          children: [
+            IconBadge(categoryIcon(e.category), size: 40),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    e.number,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                      color: AppColors.text,
+                    ),
+                  ),
+                  Text(
+                    e.category,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13, color: AppColors.text),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    at == null
+                        ? 'Created ${fmtDate(e.createdAt)} · archive date '
+                              'not recorded'
+                        : 'Archived ${fmtDate(at)}, '
+                              '${DateTime.fromMillisecondsSinceEpoch(at).year}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            StatusPill(e.status),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: AppColors.textMuted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A compact dropdown used as a filter in the archived list.
+class _FilterMenu<T> extends StatelessWidget {
+  final String label;
+  final bool active;
+  final IconData icon;
+  final List<(T, String)> options;
+  final ValueChanged<T> onSelected;
+  const _FilterMenu({
+    super.key,
+    required this.label,
+    required this.active,
+    required this.options,
+    required this.onSelected,
+    this.icon = Icons.expand_more_rounded,
+  });
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 8),
+    child: PopupMenuButton<int>(
+      tooltip: label,
+      onSelected: (i) => onSelected(options[i].$1),
+      itemBuilder: (_) => [
+        for (var i = 0; i < options.length; i++)
+          PopupMenuItem(value: i, child: Text(options[i].$2)),
+      ],
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 40),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: active ? AppColors.primaryLight : Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: active ? AppColors.primary : AppColors.border,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: active ? AppColors.primary : AppColors.text,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              icon,
+              size: 18,
+              color: active ? AppColors.primary : AppColors.textMuted,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

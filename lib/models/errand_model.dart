@@ -31,6 +31,11 @@ class ErrandModel {
   final String status;
   final String handoffPin;
   final bool archived;
+
+  /// When and by which admin the errand was archived. Null for records
+  /// archived before these were saved.
+  final int? archivedAt;
+  final String? archivedBy;
   final int createdAt;
   final int? acceptedAt;
   final int? startedAt;
@@ -69,6 +74,8 @@ class ErrandModel {
     this.status = 'posted',
     this.handoffPin = '',
     this.archived = false,
+    this.archivedAt,
+    this.archivedBy,
     required this.createdAt,
     this.acceptedAt,
     this.startedAt,
@@ -135,6 +142,8 @@ class ErrandModel {
     'status': status,
     'handoffPin': handoffPin,
     'archived': archived,
+    'archivedAt': archivedAt,
+    'archivedBy': archivedBy,
     'createdAt': createdAt,
     'acceptedAt': acceptedAt,
     'startedAt': startedAt,
@@ -171,6 +180,8 @@ class ErrandModel {
     status: map['status'] ?? 'posted',
     handoffPin: map['handoffPin'] ?? '',
     archived: map['archived'] ?? false,
+    archivedAt: _int(map['archivedAt']),
+    archivedBy: map['archivedBy'] as String?,
     createdAt: (map['createdAt'] ?? 0).toInt(),
     acceptedAt: _int(map['acceptedAt']),
     startedAt: _int(map['startedAt']),

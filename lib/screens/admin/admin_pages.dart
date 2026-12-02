@@ -1822,7 +1822,7 @@ class SystemSettingsPage extends StatelessWidget {
         ),
       ),
       const SectionLabel('Data management'),
-      SizedBox(height: 720, child: AdminDatabase(data: data)),
+      AdminDatabase(data: data),
     ],
   );
 }

@@ -471,22 +471,70 @@ class FirestoreService {
     required String details,
   }) => _errands.doc(id).update({'status': status, 'details': details});
 
-  Map<String, dynamic> get _archiveFields => {
-    'archived': true,
-    'details': '',
-    'requesterId': '',
-    'runnerId': null,
-  };
+  /// Only finished errands that are not archived yet can be archived (the
+  /// rules enforce the same).
+  static bool canArchive(ErrandModel e) =>
+      !e.archived && AppConstants.finishedStatuses.contains(e.status);
 
-  Future<void> archiveErrand(String id) =>
-      _errands.doc(id).update(_archiveFields);
+  /// Archiving removes who requested and ran the errand and its free-text
+  /// notes, and records when and by whom it was archived. Category, title,
+  /// places, amounts, status and dates are kept for records. The payment
+  /// record (transactions/{id}) is not touched, so recognition hours stay
+  /// correct. Each archive also writes an audit entry.
+  void _archiveInto(WriteBatch batch, String id, String adminId, int at) {
+    batch.update(_errands.doc(id), {
+      'archived': true,
+      'archivedAt': at,
+      'archivedBy': adminId,
+      'details': '',
+      'instructions': '',
+      'requesterId': '',
+      'runnerId': null,
+    });
+    batch.set(
+      _logs.doc(),
+      adminLog(
+        adminId: adminId,
+        action: 'archive_errand',
+        targetType: 'errand',
+        targetId: id,
+      )..['at'] = at,
+    );
+  }
 
-  Future<void> archiveMany(List<String> ids) {
-    final batch = _db.batch();
-    for (final id in ids) {
-      batch.update(_errands.doc(id), _archiveFields);
+  Future<void> archiveErrand(ErrandModel e, {required String adminId}) {
+    if (!canArchive(e)) {
+      throw StateError(
+        e.archived
+            ? '${e.number} is already archived.'
+            : 'Only finished errands can be archived.',
+      );
     }
+    final batch = _db.batch();
+    _archiveInto(batch, e.id, adminId, DateTime.now().millisecondsSinceEpoch);
     return batch.commit();
+  }
+
+  /// Archives every eligible errand in [errands] and returns how many were
+  /// archived. Ineligible or already archived ones are skipped. Batches stay
+  /// under Firestore's 500-write limit (two writes per errand).
+  Future<int> archiveMany(
+    List<ErrandModel> errands, {
+    required String adminId,
+  }) async {
+    final ids = {
+      for (final e in errands)
+        if (canArchive(e)) e.id,
+    }.toList();
+    final at = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 0; i < ids.length; i += 200) {
+      final batch = _db.batch();
+      for (final id in ids.skip(i).take(200)) {
+        _archiveInto(batch, id, adminId, at);
+      }
+      await batch.commit();
+    }
+    return ids.length;
   }
 
   Future<void> deleteErrand(String id) {

@@ -37,6 +37,10 @@ service cloud.firestore {
     // Errands runners must never see: awaiting USG/OSA approval, declined,
     // or taken down after a report.
     function hidden() { return ['pending', 'declined', 'removed']; }
+    // Final states; only these can be archived (AppConstants.finishedStatuses).
+    function finished() {
+      return ['approved', 'rejected', 'fulfilled', 'cancelled', 'declined', 'removed'];
+    }
 
     // Optional text field: a string no longer than n characters.
     function text(d, k, n) {
@@ -235,13 +239,30 @@ service cloud.firestore {
             && changed().hasOnly(reviewFields())
             && hasReason()
             && loggedReview('remove_errand'))
-          // archive any record (Data tab)
-          || (changed().hasOnly(['archived', 'details', 'requesterId', 'runnerId'])
-            && request.resource.data.archived == true)
+          // archive a finished errand, once: requester, runner and notes
+          // are cleared and the archiving admin and time are recorded.
+          // Status and every other field stay as they were.
+          || (resource.data.get('archived', false) == false
+            && resource.data.status in finished()
+            && changed().hasOnly(['archived', 'archivedAt', 'archivedBy',
+                                  'details', 'instructions', 'requesterId',
+                                  'runnerId'])
+            && request.resource.data.archived == true
+            && request.resource.data.archivedBy == request.auth.uid
+            && request.resource.data.archivedAt is int
+            && request.resource.data.archivedAt <= request.time.toMillis() + 60000
+            && request.resource.data.archivedAt >= request.time.toMillis() - 600000
+            && request.resource.data.details == ''
+            && request.resource.data.get('instructions', '') == ''
+            && request.resource.data.requesterId == ''
+            && request.resource.data.runnerId == null)
           // everything else admins already did (disputes, hours, legacy
           // editor), as long as it does not move an errand into or out of
-          // a review state or forge review fields
-          || (!(resource.data.status in hidden())
+          // a review state or forge review fields. Archived records are
+          // read-only (they can still be deleted).
+          || (resource.data.get('archived', false) == false
+            && !changed().hasAny(['archived', 'archivedAt', 'archivedBy'])
+            && !(resource.data.status in hidden())
             && !(request.resource.data.status in hidden())
             && !changed().hasAny(['reviewedBy', 'reviewedAt', 'reviewLogId', 'reviewNote'])));
       }
