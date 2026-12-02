@@ -68,7 +68,7 @@ python tool/rules_test.py     # Firestore rules; needs `firebase login`
 ## Release build
 
 ```bash
-flutter build apk --release --obfuscate --split-debug-info=build/debug-info --strip
+flutter build apk --release --obfuscate --split-debug-info=build/debug-info
 ```
 
 `--obfuscate` hides the Dart class and function names. Keep `build/debug-info`
