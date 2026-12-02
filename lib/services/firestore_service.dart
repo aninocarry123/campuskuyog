@@ -121,15 +121,6 @@ class FirestoreService {
       .snapshots()
       .map((d) => d.data() == null ? null : ErrandModel.fromMap(d.data()!));
 
-  Future<String?> getPin(String errandId) async {
-    final d = await _errands
-        .doc(errandId)
-        .collection('private')
-        .doc('pin')
-        .get();
-    return d.data()?['pin'] as String?;
-  }
-
   /// Returns a valid hand-off code, generating a new single-use PIN when the
   /// current one has expired. Legacy PINs (no expiry) are returned as-is.
   Future<({String pin, DateTime? expiresAt})> freshPin(

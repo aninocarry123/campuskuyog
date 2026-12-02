@@ -18,10 +18,6 @@ class Responsive {
 
   static bool isMobile(BuildContext context) =>
       of(context) == ScreenSize.mobile;
-  static bool isTablet(BuildContext context) =>
-      of(context) == ScreenSize.tablet;
-  static bool isDesktop(BuildContext context) =>
-      of(context) == ScreenSize.desktop;
 
   /// Horizontal page padding per size.
   static double gutter(BuildContext context) => switch (of(context)) {

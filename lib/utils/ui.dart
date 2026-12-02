@@ -138,7 +138,6 @@ String dueLabel(int deadlineMs) {
   return m == 0 ? 'Due in $h hr' : 'Due in $h hr $m min';
 }
 
-String peso(num v) => '₱${v.toStringAsFixed(v == v.roundToDouble() ? 0 : 2)}';
 
 String fmtHours(double h) => h.toStringAsFixed(h == h.roundToDouble() ? 0 : 2);
 
@@ -153,17 +152,6 @@ String urgencyLabel(String u) {
       return 'Needed now';
     default:
       return 'Can wait';
-  }
-}
-
-int urgencyRank(String u) {
-  switch (u) {
-    case AppConstants.urgencyVery:
-      return 0;
-    case AppConstants.urgencyNow:
-      return 1;
-    default:
-      return 2;
   }
 }
 

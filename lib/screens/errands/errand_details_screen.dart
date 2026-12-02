@@ -21,7 +21,6 @@ import '../inbox/chat_screen.dart';
 import 'expired_errand_card.dart';
 import '../qr/handoff.dart';
 import '../ratings/rating_screens.dart';
-import 'errand_actions.dart';
 import 'payment_panel.dart';
 
 class ErrandDetailsScreen extends StatelessWidget {
@@ -1014,7 +1013,3 @@ class _RatePrompt extends StatelessWidget {
     },
   );
 }
-
-/// Used by lists: tap a card to open its details.
-void openErrandDetails(BuildContext context, ErrandModel e) =>
-    openErrand(context, e.id);

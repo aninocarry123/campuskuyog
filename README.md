@@ -7,7 +7,7 @@ misuse.
 
 - **Frontend:** Flutter / Dart (Android first; also runs on iOS and web)
 - **Backend:** Firebase Authentication, Cloud Firestore, Cloud Messaging,
-  Cloud Functions (`functions/`)
+  Netlify Functions (`netlify/`): phone push and errand expiry
 - **Access control:** Firestore security rules (`firestore.rules`)
 
 ## Features
@@ -42,7 +42,7 @@ misuse.
 | 11 | Activity logging | `activity` collection: sign-ins, sign-outs, password and profile changes; admin actions are logged too |
 | 12 | Review of suspicious activity | Admin **Activity Log** page flags unusual patterns (for example, many sign-ins or devices); per-student trace screen |
 | 13 | Protection against common threats | Rate limits (errand posting, PIN attempts); rules validate every write; release builds shrink and obfuscate the code (R8 + `--obfuscate`) |
-| 14 | Kept up to date | Dependencies upgraded regularly (`npm audit`: 0 issues in `functions/`); see `flutter pub outdated` |
+| 14 | Kept up to date | Dependencies upgraded regularly (`npm audit` in `netlify/`); see `flutter pub outdated` |
 | 15 | Safe error messages | `errText()` in `utils/ui.dart` turns errors into plain messages; the startup error screen hides technical detail in release builds |
 | 16 | Regular backups | `tool/firestore_backup.py backup` (see below) |
 | 17 | Restore | `tool/firestore_backup.py restore` (see below) |
@@ -118,7 +118,6 @@ Set-up (once):
    - `FIREBASE_PROJECT_ID` = `project_id` from the key file
    - `FIREBASE_CLIENT_EMAIL` = `client_email`
    - `FIREBASE_PRIVATE_KEY` = `private_key` (paste as-is, keeping each `\n`)
-   - `AWS_LAMBDA_JS_RUNTIME` = `nodejs22.x`
    Then delete the key file from your computer and redeploy.
 4. `AppConstants.pushEndpoint` points at
    `https://campuskuyog-push.netlify.app/.netlify/functions/send-push`.
