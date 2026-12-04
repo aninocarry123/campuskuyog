@@ -135,6 +135,60 @@ void main() {
     });
   });
 
+  group('Small phones and large fonts', () {
+    for (final (size, font) in const [
+      (Size(320, 568), 1.0),
+      (Size(360, 640), 1.3),
+      (Size(360, 640), 2.0),
+    ]) {
+      testWidgets('every step fits at ${size.width.toInt()}px, font x$font', (
+        t,
+      ) async {
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        t.platformDispatcher.textScaleFactorTestValue = font;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+
+        // Forgot password: request, then "Check your email".
+        await t.pumpWidget(
+          MaterialApp(home: ForgotPasswordScreen(sendReset: (_) async {})),
+        );
+        await _type(t, 'Email address', 'juan.dela.cruz@school.edu.ph');
+        await t.ensureVisible(find.text('Send reset link'));
+        await t.tap(find.text('Send reset link'));
+        await t.pumpAndSettle();
+        expect(find.text('Check your email'), findsOne);
+        expect(t.takeException(), isNull);
+
+        // Reset: link, new password, done.
+        await t.pumpWidget(
+          MaterialApp(
+            home: ResetPasswordScreen(
+              checkCode: (_) async => 'juan.dela.cruz@school.edu.ph',
+              confirm: (_, _) async {},
+            ),
+          ),
+        );
+        await _type(t, 'Reset link', _link);
+        await t.ensureVisible(find.text('Continue'));
+        await t.tap(find.text('Continue'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        await _type(t, 'New password', 'campus2024');
+        await _type(t, 'Confirm new password', 'campus2024');
+        await t.ensureVisible(find.text('Save new password'));
+        await t.tap(find.text('Save new password'));
+        await t.pumpAndSettle();
+        expect(find.text('Password updated'), findsOne);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox());
+        await t.pump(const Duration(seconds: 61));
+      });
+    }
+  });
+
   group('Reset password screen', () {
     testWidgets('expired link: clear message and a way to get a new one', (
       t,
