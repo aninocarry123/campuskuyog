@@ -30,6 +30,16 @@ class StudentShell extends StatefulWidget {
   State<StudentShell> createState() => _StudentShellState();
 }
 
+/// Asks the open student shell to show the runner feed (used after a
+/// runner leaves an errand: "Back to runner feed").
+final showRunnerFeed = ValueNotifier<int>(0);
+
+/// Closes every screen above the shell and shows the runner feed.
+void openRunnerFeed(BuildContext context) {
+  Navigator.of(context).popUntil((r) => r.isFirst);
+  showRunnerFeed.value++;
+}
+
 class _StudentShellState extends State<StudentShell> {
   static const _feed = 0, _errands = 1, _scan = 2, _profile = 4;
   static const _titles = ['Feed', 'Errands', 'Scan', 'Inbox', 'Profile'];
@@ -63,6 +73,7 @@ class _StudentShellState extends State<StudentShell> {
         }
       }),
     );
+    showRunnerFeed.addListener(_toRunnerFeed);
     _subs.add(social.watchNotifications(_uid).listen(_onNotifications));
     _subs.add(
       social.watchChats(_uid).listen((l) {
@@ -152,11 +163,18 @@ class _StudentShellState extends State<StudentShell> {
 
   @override
   void dispose() {
+    showRunnerFeed.removeListener(_toRunnerFeed);
     for (final s in _subs) {
       s.cancel();
     }
     _openSub?.cancel();
     super.dispose();
+  }
+
+  void _toRunnerFeed() {
+    if (!mounted) return;
+    setState(() => _tab = _feed);
+    if (!_runnerMode) _setMode(true);
   }
 
   void _setMode(bool runner) {

@@ -104,6 +104,7 @@ class _ExpiredErrandCardState extends State<ExpiredErrandCard> {
       await FirestoreService.instance.cancelErrand(
         e.id,
         reason: 'Expired without a runner',
+        by: e.requesterId,
       );
       if (mounted) showMsg(context, '${e.number} was cancelled.');
     });

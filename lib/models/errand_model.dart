@@ -44,6 +44,22 @@ class ErrandModel {
   final String disputeReason;
   final String cancelReason;
 
+  /// Who cancelled it (requester, runner, or the one who approved a
+  /// cancellation request) and when. The record itself is never deleted.
+  final String? cancelledBy;
+  final int? cancelledAt;
+
+  /// An open cancellation request on a running errand: who asked, why and
+  /// when. The other party approves (errand becomes cancelled) or declines.
+  final String? cancelRequestedBy;
+  final String cancelRequestReason;
+  final int? cancelRequestedAt;
+
+  /// Requester / runner who removed this finished errand from their own
+  /// lists ("Archive" / "Remove from my list"). Nothing is deleted; each
+  /// person can restore it.
+  final List<String> hiddenBy;
+
   /// Expiry and recovery history (see [isExpired]).
   final int? expiredAt;
   final int? renewedAt;
@@ -91,6 +107,12 @@ class ErrandModel {
     this.completedAt,
     this.disputeReason = '',
     this.cancelReason = '',
+    this.cancelledBy,
+    this.cancelledAt,
+    this.cancelRequestedBy,
+    this.cancelRequestReason = '',
+    this.cancelRequestedAt,
+    this.hiddenBy = const [],
     this.expiredAt,
     this.renewedAt,
     this.renewCount = 0,
@@ -129,8 +151,9 @@ class ErrandModel {
           runnerId == null &&
           deadline <= DateTime.now().millisecondsSinceEpoch);
 
-  /// Expired and the requester has not reposted or cancelled it yet.
-  bool get needsRecovery => isExpired && repostedAs == null && !archived;
+  /// Expired and the requester has not reposted, cancelled or archived it.
+  bool get needsRecovery =>
+      isExpired && repostedAs == null && !archived && !hiddenFor(requesterId);
 
   bool get canRenew =>
       needsRecovery && renewCount < AppConstants.maxRenewals;
@@ -154,6 +177,36 @@ class ErrandModel {
               status == AppConstants.statusInProgress));
 
   bool involves(String uid) => requesterId == uid || runnerId == uid;
+
+  /// Accepted / running past its deadline. Overdue is not expired: the
+  /// runner may still deliver, so it only unlocks the ways out below.
+  bool get isOverdue =>
+      isRunning && deadline < DateTime.now().millisecondsSinceEpoch;
+
+  /// The runner already spent money (cost or receipt recorded, or heading
+  /// to the drop-off). From then on only an agreed cancellation or a
+  /// dispute can end the errand, so nobody is left out of pocket.
+  bool get purchaseRecorded =>
+      hasReceipt || actualCost != null || status == AppConstants.statusAwaiting;
+
+  /// The runner can drop the errand on their own: nothing bought yet.
+  bool get canRunnerRelease =>
+      (status == AppConstants.statusAccepted ||
+          status == AppConstants.statusInProgress) &&
+      !purchaseRecorded;
+
+  /// The requester can cancel on their own: the runner is well past the
+  /// deadline and has not bought anything.
+  bool get canRequesterCancelOverdue =>
+      canRunnerRelease &&
+      DateTime.now().millisecondsSinceEpoch >=
+          deadline + AppConstants.overdueCancelGraceMinutes * 60000;
+
+  /// Final states a participant may remove from their own lists.
+  bool get canHide =>
+      AppConstants.finishedStatuses.contains(status) && !archived;
+
+  bool hiddenFor(String uid) => hiddenBy.contains(uid);
 
   Map<String, dynamic> toMap() => {
     'id': id,
@@ -191,6 +244,12 @@ class ErrandModel {
     'renewCount': renewCount,
     'repostedAs': repostedAs,
     'cancelReason': cancelReason,
+    'cancelledBy': cancelledBy,
+    'cancelledAt': cancelledAt,
+    'cancelRequestedBy': cancelRequestedBy,
+    'cancelRequestReason': cancelRequestReason,
+    'cancelRequestedAt': cancelRequestedAt,
+    'hiddenBy': hiddenBy,
     // Review fields are written only by the admin approve / decline /
     // remove actions; the rules reject a new errand that carries them.
   };
@@ -233,6 +292,12 @@ class ErrandModel {
     renewCount: (map['renewCount'] ?? 0).toInt(),
     repostedAs: map['repostedAs'] as String?,
     cancelReason: map['cancelReason'] ?? '',
+    cancelledBy: map['cancelledBy'] as String?,
+    cancelledAt: _int(map['cancelledAt']),
+    cancelRequestedBy: map['cancelRequestedBy'] as String?,
+    cancelRequestReason: map['cancelRequestReason'] ?? '',
+    cancelRequestedAt: _int(map['cancelRequestedAt']),
+    hiddenBy: List<String>.from(map['hiddenBy'] ?? const []),
     reviewedBy: map['reviewedBy'],
     reviewedAt: _int(map['reviewedAt']),
     reviewNote: map['reviewNote'] ?? '',

@@ -291,6 +291,28 @@ service cloud.firestore {
             && !changed().hasAny(['reviewedBy', 'reviewedAt', 'reviewLogId', 'reviewNote'])));
       }
 
+      // Helpers for leaving an accepted errand.
+      function party() {
+        return signedIn()
+          && (resource.data.requesterId == request.auth.uid
+              || resource.data.runnerId == request.auth.uid);
+      }
+      // Nothing bought yet: no cost or receipt recorded.
+      function noPurchase() {
+        return resource.data.get('hasReceipt', false) == false
+          && resource.data.get('actualCost', null) == null;
+      }
+      function overdueGrace() { return 15 * 60000; }
+      function validReason(r) { return r is string && r.size() > 0 && r.size() <= 400; }
+      // The update only marks the errand cancelled, by this user, now.
+      function cancelledNow() {
+        return request.resource.data.status == 'cancelled'
+          && changed().hasOnly(['status', 'cancelReason', 'cancelledBy', 'cancelledAt'])
+          && request.resource.data.cancelledBy == request.auth.uid
+          && nowish(request.resource.data.cancelledAt)
+          && validReason(request.resource.data.cancelReason);
+      }
+
       allow update: if adminUpdate()
         // runner accepts an open errand (first one wins; runnerId must be
         // null) before its deadline: an expired errand cannot be accepted,
@@ -400,11 +422,11 @@ service cloud.firestore {
             && request.resource.data.renewCount
                  == resource.data.get('renewCount', 0) + 1
             && request.resource.data.renewCount <= 3)
-        // requester links an expired errand to the new errand it was
-        // reposted as (once)
+        // requester links an expired or cancelled errand to the new errand
+        // it was reposted as (once)
         || (signedIn()
             && resource.data.requesterId == request.auth.uid
-            && resource.data.status == 'expired'
+            && resource.data.status in ['expired', 'cancelled']
             && resource.data.get('repostedAs', null) == null
             && changed().hasOnly(['repostedAs'])
             && request.resource.data.repostedAs is string
@@ -415,7 +437,60 @@ service cloud.firestore {
             && resource.data.requesterId == request.auth.uid
             && resource.data.status in ['pending', 'posted', 'expired']
             && request.resource.data.status == 'cancelled'
-            && changed().hasOnly(['status', 'cancelReason']))
+            && changed().hasOnly(['status', 'cancelReason', 'cancelledBy', 'cancelledAt'])
+            && request.resource.data.get('cancelledBy', request.auth.uid) == request.auth.uid
+            && (!('cancelledAt' in changed()) || nowish(request.resource.data.cancelledAt)))
+        // ---- leaving an accepted errand (always ends in 'cancelled'; the
+        // record, chat and history stay). Points only move after hand-off,
+        // so no transaction exists yet at any of these steps.
+        // runner releases it before buying anything
+        || (signedIn()
+            && resource.data.runnerId == request.auth.uid
+            && resource.data.status in ['accepted', 'in_progress']
+            && noPurchase()
+            && cancelledNow())
+        // requester cancels when the runner is 15+ minutes overdue and has
+        // not bought anything
+        || (signedIn()
+            && resource.data.requesterId == request.auth.uid
+            && resource.data.status in ['accepted', 'in_progress']
+            && noPurchase()
+            && request.time.toMillis() >= deadlineOf(resource.data) + overdueGrace()
+            && cancelledNow())
+        // either party asks to cancel (one open request at a time)
+        || (party()
+            && resource.data.status in running()
+            && resource.data.get('cancelRequestedBy', null) == null
+            && changed().hasOnly(['cancelRequestedBy', 'cancelRequestReason', 'cancelRequestedAt'])
+            && request.resource.data.cancelRequestedBy == request.auth.uid
+            && validReason(request.resource.data.cancelRequestReason)
+            && nowish(request.resource.data.cancelRequestedAt))
+        // either party clears it (the other declines, or the asker withdraws)
+        || (party()
+            && resource.data.status in running()
+            && resource.data.get('cancelRequestedBy', null) != null
+            && changed().hasOnly(['cancelRequestedBy', 'cancelRequestReason', 'cancelRequestedAt'])
+            && request.resource.data.cancelRequestedBy == null)
+        // the other party approves: cancelled with the requested reason
+        || (party()
+            && resource.data.status in running()
+            && resource.data.get('cancelRequestedBy', null) != null
+            && resource.data.cancelRequestedBy != request.auth.uid
+            && cancelledNow()
+            && request.resource.data.cancelReason
+                 == 'Cancelled by agreement: ' + resource.data.cancelRequestReason)
+        // a participant removes a finished errand from their own lists, or
+        // restores it: only their own uid is added or removed
+        || (party()
+            && resource.data.status in finished()
+            && resource.data.get('archived', false) == false
+            && changed().hasOnly(['hiddenBy'])
+            && request.resource.data.hiddenBy is list
+            && request.resource.data.hiddenBy.size() <= 2
+            && (request.resource.data.hiddenBy.toSet()
+                  == resource.data.get('hiddenBy', []).toSet().union([request.auth.uid].toSet())
+                || request.resource.data.hiddenBy.toSet()
+                  == resource.data.get('hiddenBy', []).toSet().difference([request.auth.uid].toSet())))
         // either party raises a dispute
         || (signedIn()
             && (resource.data.requesterId == request.auth.uid

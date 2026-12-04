@@ -868,7 +868,10 @@ class _RequesterHome extends StatelessWidget {
               e.status == AppConstants.statusDisputed,
         )
         .toList();
-    final recent = requests!.where((e) => !active.contains(e)).take(3).toList();
+    final recent = requests!
+        .where((e) => !active.contains(e) && !e.hiddenFor(e.requesterId))
+        .take(3)
+        .toList();
 
     Widget grid(List<ErrandModel> l) {
       final cards = [

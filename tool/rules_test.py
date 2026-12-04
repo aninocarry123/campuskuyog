@@ -256,6 +256,26 @@ expired = upd(errand('expired'), deadlineAt=NOW_MS - 60000,
               expiredAt=NOW_MS - 30000)
 
 
+running = errand('accepted', runner='run')            # nothing bought yet
+overdue = upd(running, deadlineAt=NOW_MS - 16 * 60000)  # 16 min past deadline
+bought = upd(running, status='awaiting_delivery', hasReceipt=True,
+             actualCost=110)
+asked = upd(bought, cancelRequestedBy='run', cancelRequestReason='Shop closed',
+            cancelRequestedAt=NOW_MS)
+gone = upd(errand('cancelled', runner='run'), cancelReason='x',
+           cancelledBy='run', cancelledAt=NOW_MS)
+
+
+def cancelled(e, by, reason):
+    return upd(e, status='cancelled', cancelReason=reason, cancelledBy=by,
+               cancelledAt=NOW_MS)
+
+
+def cancel_request(e, by, reason='Shop closed'):
+    return upd(e, cancelRequestedBy=by, cancelRequestReason=reason,
+               cancelRequestedAt=NOW_MS)
+
+
 def renew(e, minutes=30):
     """What FirestoreService.renewErrand writes."""
     return upd(e, status='posted', timeLimitMinutes=minutes, renewedAt=NOW_MS,
@@ -646,6 +666,117 @@ CASES = [
          resource={'pin': '000000', 'runnerId': 'run', 'at': NOW_MS},
          mocks=[errand_mock(awaiting)]),
 
+    # --- leaving an accepted / overdue errand
+    case('release: runner drops an errand before buying', ALLOW, 'update',
+         'errands/e1', 'run', resource=running,
+         new=cancelled(running, 'run', 'Runner released the errand: sick')),
+    case('release: runner drops an in-progress errand', ALLOW, 'update',
+         'errands/e1', 'run', resource=upd(running, status='in_progress'),
+         new=cancelled(upd(running, status='in_progress'), 'run', 'x: y')),
+    case('release: not after a receipt was uploaded', DENY, 'update',
+         'errands/e1', 'run', resource=upd(running, hasReceipt=True),
+         new=cancelled(upd(running, hasReceipt=True), 'run', 'x')),
+    case('release: not after the cost was recorded', DENY, 'update',
+         'errands/e1', 'run', resource=upd(running, status='awaiting_delivery', actualCost=100),
+         new=cancelled(upd(running, status='awaiting_delivery', actualCost=100), 'run', 'x')),
+    case('release: another student cannot release it', DENY, 'update',
+         'errands/e1', 'sus', resource=running,
+         new=cancelled(running, 'sus', 'x')),
+    case('release: cannot record someone else as canceller', DENY, 'update',
+         'errands/e1', 'run', resource=running,
+         new=cancelled(running, 'req', 'x')),
+    case('release: cannot also change the runner or fee', DENY, 'update',
+         'errands/e1', 'run', resource=running,
+         new=upd(cancelled(running, 'run', 'x'), serviceFee=500)),
+    case('release: reason is required', DENY, 'update',
+         'errands/e1', 'run', resource=running,
+         new=cancelled(running, 'run', '')),
+    case('release: a completed errand cannot be cancelled', DENY, 'update',
+         'errands/e1', 'run', resource=upd(running, status='handed_off'),
+         new=cancelled(upd(running, status='handed_off'), 'run', 'x')),
+
+    case('overdue: requester cancels 15+ min past deadline', ALLOW, 'update',
+         'errands/e1', 'req', resource=overdue,
+         new=cancelled(overdue, 'req', 'Cancelled by requester (overdue): x')),
+    case('overdue: not before the 15-minute grace', DENY, 'update',
+         'errands/e1', 'req', resource=upd(running, deadlineAt=NOW_MS - 60000),
+         new=cancelled(upd(running, deadlineAt=NOW_MS - 60000), 'req', 'x')),
+    case('overdue: not on time', DENY, 'update',
+         'errands/e1', 'req', resource=running,
+         new=cancelled(running, 'req', 'x')),
+    case('overdue: not after the runner bought items', DENY, 'update',
+         'errands/e1', 'req', resource=upd(overdue, hasReceipt=True),
+         new=cancelled(upd(overdue, hasReceipt=True), 'req', 'x')),
+    case('overdue: another student cannot cancel it', DENY, 'update',
+         'errands/e1', 'sus', resource=overdue,
+         new=cancelled(overdue, 'sus', 'x')),
+
+    case('cancel request: runner asks', ALLOW, 'update', 'errands/e1',
+         'run', resource=bought, new=cancel_request(bought, 'run')),
+    case('cancel request: requester asks', ALLOW, 'update', 'errands/e1',
+         'req', resource=bought, new=cancel_request(bought, 'req')),
+    case('cancel request: outsider cannot ask', DENY, 'update', 'errands/e1',
+         'sus', resource=bought, new=cancel_request(bought, 'sus')),
+    case('cancel request: cannot ask in the other\'s name', DENY, 'update',
+         'errands/e1', 'run', resource=bought, new=cancel_request(bought, 'req')),
+    case('cancel request: no duplicate request', DENY, 'update', 'errands/e1',
+         'req', resource=asked, new=cancel_request(asked, 'req')),
+    case('cancel request: not on an open errand', DENY, 'update', 'errands/e1',
+         'req', resource=posted, new=cancel_request(posted, 'req')),
+    case('cancel request: other party approves', ALLOW, 'update', 'errands/e1',
+         'req', resource=asked,
+         new=cancelled(asked, 'req', 'Cancelled by agreement: Shop closed')),
+    case('cancel request: asker cannot approve their own', DENY, 'update',
+         'errands/e1', 'run', resource=asked,
+         new=cancelled(asked, 'run', 'Cancelled by agreement: Shop closed')),
+    case('cancel request: approval must keep the given reason', DENY,
+         'update', 'errands/e1', 'req', resource=asked,
+         new=cancelled(asked, 'req', 'Cancelled by agreement: other')),
+    case('cancel request: other party declines', ALLOW, 'update', 'errands/e1',
+         'req', resource=asked, new=upd(asked, cancelRequestedBy=None,
+                                         cancelRequestReason='', cancelRequestedAt=None)),
+    case('cancel request: asker withdraws', ALLOW, 'update', 'errands/e1',
+         'run', resource=asked, new=upd(asked, cancelRequestedBy=None,
+                                         cancelRequestReason='', cancelRequestedAt=None)),
+    case('cancel request: outsider cannot decline', DENY, 'update',
+         'errands/e1', 'sus', resource=asked,
+         new=upd(asked, cancelRequestedBy=None, cancelRequestReason='',
+                 cancelRequestedAt=None)),
+    case('cancel request: approving cannot skip to completed', DENY,
+         'update', 'errands/e1', 'req', resource=asked,
+         new=upd(cancelled(asked, 'req', 'Cancelled by agreement: Shop closed'),
+                 status='handed_off')),
+
+    case('hide: requester removes a cancelled errand from their list', ALLOW,
+         'update', 'errands/e1', 'req', resource=gone,
+         new=upd(gone, hiddenBy=['req'])),
+    case('hide: runner removes it too', ALLOW, 'update', 'errands/e1', 'run',
+         resource=upd(gone, hiddenBy=['req']),
+         new=upd(gone, hiddenBy=['req', 'run'])),
+    case('hide: restore it', ALLOW, 'update', 'errands/e1', 'req',
+         resource=upd(gone, hiddenBy=['req', 'run']),
+         new=upd(gone, hiddenBy=['run'])),
+    case('hide: cannot remove someone else\'s entry', DENY, 'update',
+         'errands/e1', 'req', resource=upd(gone, hiddenBy=['run']),
+         new=upd(gone, hiddenBy=[])),
+    case('hide: cannot hide it for someone else', DENY, 'update',
+         'errands/e1', 'req', resource=gone,
+         new=upd(gone, hiddenBy=['req', 'run'])),
+    case('hide: outsider cannot hide it', DENY, 'update', 'errands/e1',
+         'sus', resource=gone, new=upd(gone, hiddenBy=['sus'])),
+    case('hide: not while the errand is running', DENY, 'update',
+         'errands/e1', 'req', resource=running,
+         new=upd(running, hiddenBy=['req'])),
+    case('hide: expired errand can be hidden', ALLOW, 'update', 'errands/e1',
+         'req', resource=expired, new=upd(expired, hiddenBy=['req'])),
+    case('hide: nobody can delete an errand except admins', DENY, 'delete',
+         'errands/e1', 'req', resource=gone),
+    case('repost: a cancelled errand can be linked once', ALLOW, 'update',
+         'errands/e1', 'req', resource=gone, new=upd(gone, repostedAs='e2')),
+    case('cancelled: cannot be accepted', DENY, 'update', 'errands/e1',
+         'sus', resource=upd(errand('cancelled'), runnerId=None),
+         new=upd(errand('cancelled'), status='accepted', runnerId='sus')),
+
     # --- payment, cancel, dispute
     case('requester pays (points -> paid)', ALLOW, 'update', 'errands/e1',
          'req', resource=handed, new=upd(handed, status='paid'),
@@ -994,23 +1125,30 @@ CASES = [
 ]
 
 
+BATCH = 200   # the Rules API refuses larger test suites
+
+
 def main():
     source = open('firestore.rules', encoding='utf-8').read()
-    body = {
-        'source': {'files': [{'name': 'firestore.rules', 'content': source}]},
-        'testSuite': {'testCases': [tc for _, tc in CASES]},
-    }
-    req = urllib.request.Request(
-        f'https://firebaserules.googleapis.com/v1/projects/{PROJECT}:test',
-        data=json.dumps(body).encode(), method='POST',
-        headers={'Authorization': 'Bearer ' + token(),
-                 'Content-Type': 'application/json'})
-    try:
-        with urllib.request.urlopen(req) as r:
-            res = json.load(r)
-    except urllib.error.HTTPError as e:
-        print('API error', e.code, e.read().decode()[:2000])
-        return 2
+    res = {'testResults': []}
+    for start in range(0, len(CASES), BATCH):
+        body = {
+            'source': {'files': [{'name': 'firestore.rules', 'content': source}]},
+            'testSuite': {'testCases': [tc for _, tc in CASES[start:start + BATCH]]},
+        }
+        req = urllib.request.Request(
+            f'https://firebaserules.googleapis.com/v1/projects/{PROJECT}:test',
+            data=json.dumps(body).encode(), method='POST',
+            headers={'Authorization': 'Bearer ' + token(),
+                     'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(req) as r:
+                part = json.load(r)
+        except urllib.error.HTTPError as e:
+            print('API error', e.code, e.read().decode()[:2000])
+            return 2
+        res['testResults'] += part.get('testResults', [])
+        res.setdefault('issues', part.get('issues'))
 
     if res.get('issues'):
         print('Rules compile issues:')

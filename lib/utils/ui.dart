@@ -413,52 +413,90 @@ Future<String?> promptText(
   String confirm = 'Submit',
   bool danger = false,
   String? message,
-}) async {
-  final ctrl = TextEditingController();
-  final res = await showDialog<String>(
-    context: context,
-    builder: (c) => AlertDialog(
-      backgroundColor: Colors.white,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (message != null) ...[
-              Text(message, style: const TextStyle(height: 1.4)),
-              const SizedBox(height: 12),
-            ],
-            TextField(
-              controller: ctrl,
-              maxLines: 3,
-              autofocus: true,
-              decoration: InputDecoration(hintText: hint),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(c),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: danger ? AppColors.danger : AppColors.primary,
-          ),
-          onPressed: () {
-            if (ctrl.text.trim().isEmpty) return;
-            Navigator.pop(c, ctrl.text.trim());
-          },
-          child: Text(confirm),
-        ),
-      ],
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => _PromptDialog(
+    title: title,
+    hint: hint,
+    confirm: confirm,
+    danger: danger,
+    message: message,
+  ),
+);
+
+/// Owns its text controller, so the controller is only disposed after the
+/// dialog's closing animation (disposing it right after `showDialog`
+/// returned broke that animation).
+class _PromptDialog extends StatefulWidget {
+  final String title;
+  final String hint;
+  final String confirm;
+  final bool danger;
+  final String? message;
+  const _PromptDialog({
+    required this.title,
+    required this.hint,
+    required this.confirm,
+    required this.danger,
+    this.message,
+  });
+
+  @override
+  State<_PromptDialog> createState() => _PromptDialogState();
+}
+
+class _PromptDialogState extends State<_PromptDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: Colors.white,
+    surfaceTintColor: Colors.transparent,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+    title: Text(
+      widget.title,
+      style: const TextStyle(fontWeight: FontWeight.w800),
     ),
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.message != null) ...[
+            Text(widget.message!, style: const TextStyle(height: 1.4)),
+            const SizedBox(height: 12),
+          ],
+          TextField(
+            controller: _ctrl,
+            maxLines: 3,
+            autofocus: true,
+            decoration: InputDecoration(hintText: widget.hint),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: widget.danger ? AppColors.danger : AppColors.primary,
+        ),
+        onPressed: () {
+          if (_ctrl.text.trim().isEmpty) return;
+          Navigator.pop(context, _ctrl.text.trim());
+        },
+        child: Text(widget.confirm),
+      ),
+    ],
   );
-  ctrl.dispose();
-  return res;
 }

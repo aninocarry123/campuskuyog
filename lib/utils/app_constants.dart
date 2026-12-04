@@ -57,6 +57,11 @@ class AppConstants {
   /// How often one errand can be renewed; after that, repost it.
   static const int maxRenewals = 3;
 
+  /// How long after the deadline a requester may cancel an accepted errand
+  /// on their own (only while nothing was bought yet). Must match
+  /// `overdueGrace()` in firestore.rules.
+  static const int overdueCancelGraceMinutes = 15;
+
   /// Statuses only the requester, the runner and admins may see.
   static const Set<String> hiddenStatuses = {
     statusPendingReview,

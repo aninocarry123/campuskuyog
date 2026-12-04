@@ -71,7 +71,14 @@ class MyErrandsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final filters = runnerMode ? _runner : _requester;
+    final uid = student.uid;
+    // Errands this student removed from their list ("Remove from my list")
+    // only appear under Archived, where they can be restored.
+    final filters = <_Filter>[
+      for (final f in runnerMode ? _runner : _requester)
+        (f.$1, (ErrandModel e) => !e.hiddenFor(uid) && f.$2(e)),
+      ('Archived', (ErrandModel e) => e.hiddenFor(uid)),
+    ];
     final fs = FirestoreService.instance;
     return DefaultTabController(
       key: ValueKey(runnerMode),

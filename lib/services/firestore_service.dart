@@ -274,9 +274,162 @@ class FirestoreService {
 
   /// Requester cancels while the errand is awaiting approval, still open or
   /// expired. The record is kept (status `cancelled`).
-  Future<void> cancelErrand(String id, {String reason = ''}) => _errands
-      .doc(id)
-      .update({'status': AppConstants.statusCancelled, 'cancelReason': reason});
+  Future<void> cancelErrand(String id, {String reason = '', String? by}) =>
+      _errands.doc(id).update({
+        'status': AppConstants.statusCancelled,
+        'cancelReason': reason,
+        'cancelledBy': ?by,
+        if (by != null) 'cancelledAt': DateTime.now().millisecondsSinceEpoch,
+      });
+
+  // ------------------------------------------- leaving a running errand
+  //
+  // Every way out of an accepted errand ends in `cancelled` (the record and
+  // its chat stay). The Firestore rules enforce who may do what; these
+  // re-read the errand first so a stale screen gets a clear message.
+
+  Future<ErrandModel> _fresh(Transaction tx, String id) async {
+    final snap = await tx.get(_errands.doc(id));
+    final data = snap.data();
+    if (data == null) throw StateError('That errand no longer exists.');
+    return ErrandModel.fromMap({...data, 'id': id});
+  }
+
+  static String _reason(String reason) {
+    final r = reason.trim();
+    if (r.isEmpty) throw StateError('Please give a short reason.');
+    if (r.length > 300) {
+      throw StateError('Keep the reason under 300 characters.');
+    }
+    return r;
+  }
+
+  static StateError _notRunning(ErrandModel e) => StateError(
+    e.status == AppConstants.statusCancelled
+        ? 'This errand was already cancelled.'
+        : 'This errand is no longer in progress.',
+  );
+
+  /// Runner gives the errand up before buying anything. It becomes
+  /// cancelled, the requester is told, and the runner can accept others.
+  Future<void> releaseErrand(String id, String runnerUid, String reason) {
+    final r = _reason(reason);
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (e.runnerId != runnerUid) {
+        throw StateError('Only the assigned runner can release this errand.');
+      }
+      if (!e.isRunning) throw _notRunning(e);
+      if (!e.canRunnerRelease) {
+        throw StateError(
+          'You already recorded a purchase. Ask the requester to cancel with '
+          'you, or raise a dispute.',
+        );
+      }
+      tx.update(_errands.doc(id), {
+        'status': AppConstants.statusCancelled,
+        'cancelReason': 'Runner released the errand: $r',
+        'cancelledBy': runnerUid,
+        'cancelledAt': DateTime.now().millisecondsSinceEpoch,
+      });
+    });
+  }
+
+  /// Requester cancels an errand the runner left overdue, before anything
+  /// was bought.
+  Future<void> cancelOverdue(String id, String requesterUid, String reason) {
+    final r = _reason(reason);
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (e.requesterId != requesterUid) {
+        throw StateError('Only the requester can cancel this errand.');
+      }
+      if (!e.isRunning) throw _notRunning(e);
+      if (!e.canRequesterCancelOverdue) {
+        throw StateError(
+          e.purchaseRecorded
+              ? 'The runner already recorded a purchase. Request a '
+                    'cancellation instead, or raise a dispute.'
+              : 'You can cancel on your own '
+                    '${AppConstants.overdueCancelGraceMinutes} minutes after '
+                    'the deadline. Until then, request a cancellation.',
+        );
+      }
+      tx.update(_errands.doc(id), {
+        'status': AppConstants.statusCancelled,
+        'cancelReason': 'Cancelled by requester (overdue): $r',
+        'cancelledBy': requesterUid,
+        'cancelledAt': DateTime.now().millisecondsSinceEpoch,
+      });
+    });
+  }
+
+  /// Either party asks to cancel a running errand; the other must agree.
+  Future<void> requestCancel(String id, String uid, String reason) {
+    final r = _reason(reason);
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (!e.involves(uid)) throw StateError('This is not your errand.');
+      if (!e.isRunning) throw _notRunning(e);
+      if (e.cancelRequestedBy != null) {
+        throw StateError(
+          e.cancelRequestedBy == uid
+              ? 'You already asked to cancel. Waiting for a reply.'
+              : 'The other person already asked to cancel. Answer their '
+                    'request instead.',
+        );
+      }
+      tx.update(_errands.doc(id), {
+        'cancelRequestedBy': uid,
+        'cancelRequestReason': r,
+        'cancelRequestedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+    });
+  }
+
+  /// The other party approves (errand cancelled) or declines (request
+  /// cleared). The one who asked can also withdraw with [approve] false.
+  Future<void> answerCancel(String id, String uid, {required bool approve}) {
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (!e.involves(uid)) throw StateError('This is not your errand.');
+      final by = e.cancelRequestedBy;
+      if (by == null) {
+        throw StateError(
+          e.status == AppConstants.statusCancelled
+              ? 'This errand was already cancelled.'
+              : 'There is no cancellation request any more.',
+        );
+      }
+      if (!e.isRunning) throw _notRunning(e);
+      if (!approve) {
+        tx.update(_errands.doc(id), {
+          'cancelRequestedBy': null,
+          'cancelRequestReason': '',
+          'cancelRequestedAt': null,
+        });
+        return;
+      }
+      if (by == uid) {
+        throw StateError('The other person has to approve your request.');
+      }
+      tx.update(_errands.doc(id), {
+        'status': AppConstants.statusCancelled,
+        'cancelReason': 'Cancelled by agreement: ${e.cancelRequestReason}',
+        'cancelledBy': uid,
+        'cancelledAt': DateTime.now().millisecondsSinceEpoch,
+      });
+    });
+  }
+
+  /// Removes a finished errand from this person's lists, or restores it.
+  /// Only their own entry changes; the errand itself is untouched.
+  Future<void> setHidden(String id, String uid, {required bool hidden}) =>
+      _errands.doc(id).update({
+        'hiddenBy': hidden
+            ? FieldValue.arrayUnion([uid])
+            : FieldValue.arrayRemove([uid]),
+      });
 
   // ----------------------------------------------------------- expiry
 
@@ -330,8 +483,8 @@ class FirestoreService {
     });
   }
 
-  /// Links an expired errand to the new errand it was reposted as, so it
-  /// cannot be renewed or reposted again.
+  /// Links an expired or cancelled errand to the new errand it was
+  /// reposted as, so it cannot be renewed or reposted again.
   Future<void> markReposted(String expiredId, String newErrandId) =>
       _errands.doc(expiredId).update({'repostedAs': newErrandId});
 

@@ -18,6 +18,7 @@ import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/errand_widgets.dart';
 import '../inbox/chat_screen.dart';
+import 'errand_exit_cards.dart';
 import 'expired_errand_card.dart';
 import '../qr/handoff.dart';
 import '../ratings/rating_screens.dart';
@@ -197,6 +198,15 @@ class _Details extends StatelessWidget {
       if (s == AppConstants.statusPaid) out.add(LogHoursPanel(errand: e));
     }
 
+    final party = _isRequester || _isRunner;
+    // Ways out of an accepted / overdue errand, for both sides.
+    if (party && e.isRunning) {
+      out.add(RunningErrandExitCard(errand: e, uid: uid));
+    }
+    if (party && s == AppConstants.statusCancelled) {
+      out.add(CancelledErrandCard(errand: e, uid: uid, student: me));
+    }
+
     if (!_isRequester && e.isExpired) {
       out.add(
         InfoBox.text(
@@ -244,6 +254,7 @@ class _Details extends StatelessWidget {
     if (!_isRequester && !_isRunner) {
       out.add(InfoBox.text(statusHelp(s)));
     }
+    if (party && e.canHide) out.add(HideErrandTile(errand: e, uid: uid));
     return out;
   }
 }
@@ -468,7 +479,10 @@ class _CancelButton extends StatelessWidget {
         );
         if (!ok) return;
         try {
-          await FirestoreService.instance.cancelErrand(errand.id);
+          await FirestoreService.instance.cancelErrand(
+            errand.id,
+            by: errand.requesterId,
+          );
         } catch (e) {
           if (context.mounted) showMsg(context, errText(e));
         }
