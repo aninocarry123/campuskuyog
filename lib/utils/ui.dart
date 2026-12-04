@@ -18,11 +18,14 @@ String errText(Object e) {
       case 'user-not-found':
       case 'wrong-password':
       case 'invalid-credential':
-      case 'invalid-email':
       case 'INVALID_LOGIN_CREDENTIALS':
         return 'Incorrect ID/email or password.';
+      case 'invalid-email':
+      case 'missing-email':
+        return 'Enter a valid email address.';
       case 'email-already-in-use':
-        return 'This account is already registered.';
+        return 'An account with this email already exists. Log in, or use '
+            '"Forgot password?".';
       case 'weak-password':
         return 'Password is too weak. Use 8+ characters with letters and numbers.';
       case 'requires-recent-login':
@@ -34,9 +37,11 @@ String errText(Object e) {
       case 'network-request-failed':
         return 'You appear to be offline. Check your connection.';
       case 'expired-action-code':
-        return 'This reset code has expired. Request a new one.';
+        return 'This reset link has expired (links last 1 hour). Request a '
+            'new one.';
       case 'invalid-action-code':
-        return 'This reset code is invalid or was already used.';
+        return 'This reset link is not valid or was already used. Copy the '
+            'whole link from the newest email, or request a new one.';
     }
     return 'Sign-in failed. Please try again.';
   }
@@ -63,6 +68,10 @@ String errText(Object e) {
   if (e is ArgumentError) return '${e.message}';
   return 'Something went wrong. Please try again.';
 }
+
+/// Shown under every new-password field.
+const passwordRules =
+    'Use at least 8 characters, with both letters and numbers.';
 
 /// 8+ characters with at least one letter and one number (same policy as
 /// registration).
@@ -137,7 +146,6 @@ String dueLabel(int deadlineMs) {
   final m = min % 60;
   return m == 0 ? 'Due in $h hr' : 'Due in $h hr $m min';
 }
-
 
 String fmtHours(double h) => h.toStringAsFixed(h == h.roundToDouble() ? 0 : 2);
 

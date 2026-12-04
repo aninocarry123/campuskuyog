@@ -96,6 +96,35 @@ can read the `adminCodes` collection, so codes cannot be guessed or probed.
 To remove an administrator, another admin revokes their access in the admin
 **System Settings** page (requirement 20).
 
+## Student accounts and password reset
+
+- **Registration** needs full name, 10-digit Student ID, email, password
+  (8+ characters with letters and numbers) and confirmation. The Student
+  ID is reserved in `studentIds/{id}` so it can be used once; when the
+  roster check is on, only roster IDs can register. If saving the profile
+  fails, the new login is deleted again. A login left without a profile by
+  an older failed registration is completed when the student registers
+  again with the same email and password. A confirmation link is emailed
+  (not required to continue).
+- **Login** is by email. Older accounts registered with only a Student ID
+  (`<id>@campuskuyog.app` logins) still log in with the Student ID.
+- **Forgot password** sends Firebase Authentication's reset email. Its link
+  opens Firebase's secure page (`activity-57280.firebaseapp.com/__/auth/action`),
+  where the new password is saved; the student then logs in with it. If the
+  link will not open, it can be pasted into the app (**Link not opening?
+  Paste it here**). Links work once and expire after 1 hour. The app gives
+  the same reply whether or not an email has an account, and allows one
+  request per minute per device (Firebase adds its own limits).
+- **Student ID-only accounts** have no email, so they cannot get a reset
+  link; the student resets the password at the USG / OSA office. The form
+  refuses every Student ID the same way, so it never reveals which IDs
+  exist.
+
+Reset emails come from `noreply@activity-57280.firebaseapp.com`. In the
+Firebase console → Project settings → General, set **Public-facing name**
+to `CampusKuyog` so the email and the reset page say CampusKuyog (it is
+shown as `%APP_NAME%` in Authentication → Templates).
+
 ## Deploying the backend
 
 ```bash

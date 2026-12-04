@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_app/models/errand_model.dart';
 import 'package:my_app/models/student_model.dart';
+import 'package:my_app/screens/auth/password_screens.dart';
 import 'package:my_app/screens/student/dashboard_tab.dart';
 import 'package:my_app/screens/student/post_errand_screen.dart';
 import 'package:my_app/screens/student/student_auth_screen.dart';
@@ -228,6 +229,8 @@ void main() {
     'Sign in': () => const StudentAuthScreen(),
     'Register': () => const StudentAuthScreen(startOnRegister: true),
     'Post errand': () => const PostErrandScreen(student: _me),
+    'Forgot password': () => const ForgotPasswordScreen(),
+    'Reset password': () => const ResetPasswordScreen(),
   };
   const pageCases = [
     (Size(320, 568), 1.0),

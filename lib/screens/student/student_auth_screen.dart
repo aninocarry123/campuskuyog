@@ -39,7 +39,10 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
       showMsg(context, 'Please accept the Data Privacy terms to continue.');
       return;
     }
+    if (_loading) return;
     setState(() => _loading = true);
+    // Outlives this screen, so the welcome message shows on the next one.
+    final messenger = ScaffoldMessenger.of(context);
     try {
       if (_tab == 0) {
         await AuthService.instance.loginStudent(_id.text, _pass.text);
@@ -53,18 +56,20 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
           password: _pass.text,
           shareDetails: _share,
         );
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 8),
+            content: Text(
+              'Account created. Next, upload your student ID so USG/OSA can '
+              'verify you. We also sent a link to ${_email.text.trim()} to '
+              'confirm your email.',
+            ),
+          ),
+        );
       }
       if (mounted) Navigator.popUntil(context, (r) => r.isFirst);
     } catch (e) {
-      if (mounted) {
-        final m = errText(e);
-        showMsg(
-          context,
-          m.contains('already registered') && _tab == 1
-              ? 'This Student ID or email is already registered.'
-              : m,
-        );
-      }
+      if (mounted) showMsg(context, errText(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -232,15 +237,7 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
           controller: _pass,
           obscureText: true,
           prefixIcon: Icons.lock_outline_rounded,
-          validator: (v) {
-            final p = v ?? '';
-            if (p.length < 8) return 'At least 8 characters';
-            if (!RegExp(r'[A-Za-z]').hasMatch(p) ||
-                !RegExp(r'\d').hasMatch(p)) {
-              return 'Use letters and numbers';
-            }
-            return null;
-          },
+          validator: strongPassword,
         ),
         CustomTextField(
           label: 'Confirm password',
@@ -252,6 +249,14 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
             if (v != _pass.text) return 'Passwords do not match';
             return null;
           },
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(bottom: 6),
+        child: Text(
+          '$passwordRules Your email is how you log in and how you reset a '
+          'forgotten password, so use one you can open.',
+          style: TextStyle(fontSize: 12.5, color: AppColors.textMuted),
         ),
       ),
       CheckboxListTile(

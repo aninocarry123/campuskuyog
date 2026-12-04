@@ -35,10 +35,16 @@ class AuthService {
   }) async {
     final id = studentId.trim();
     final realEmail = email.trim();
-    final cred = await _auth.createUserWithEmailAndPassword(
-      email: realEmail.isEmpty ? AppConstants.studentEmail(id) : realEmail,
-      password: password,
-    );
+    // Every new account needs a real email: it is the login and the only
+    // way to reset a forgotten password. (Older Student ID-only accounts
+    // keep working; they just cannot be created any more.)
+    if (realEmail.isEmpty) {
+      throw StateError('Enter your email address.');
+    }
+    if (realEmail.toLowerCase().endsWith('@campuskuyog.app')) {
+      throw StateError('Use your own email address.');
+    }
+    final cred = await _createOrResume(realEmail, password);
     final student = StudentModel(
       uid: cred.user!.uid,
       studentId: id,
@@ -70,6 +76,7 @@ class AuthService {
       batch.set(_db.collection('students').doc(student.uid), student.toMap());
       await batch.commit();
     } on FirebaseException catch (e) {
+      // Remove the login again so no half-made account is left behind.
       await cred.user!.delete();
       if (e.code == 'permission-denied') {
         throw StateError(
@@ -82,6 +89,47 @@ class AuthService {
       await cred.user!.delete();
       rethrow;
     }
+    // Lets the student confirm the address is theirs (and spot a typo)
+    // before they ever need a password reset. Not required to continue.
+    try {
+      await cred.user!.sendEmailVerification();
+    } catch (_) {}
+  }
+
+  /// Creates the login for a new registration. If this email already has a
+  /// login that never got a student profile (an earlier registration that
+  /// failed halfway), and the same password is given, that login is reused
+  /// so the student can finish instead of being locked out.
+  Future<UserCredential> _createOrResume(String email, String password) async {
+    try {
+      return await _auth.createUserWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      if (e.code != 'email-already-in-use') rethrow;
+    }
+    const taken =
+        'An account with this email already exists. Log in, or '
+        'use "Forgot password?" if you do not remember the password.';
+    final UserCredential cred;
+    try {
+      cred = await _auth.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+    } on FirebaseAuthException {
+      throw StateError(taken);
+    }
+    final uid = cred.user!.uid;
+    final complete =
+        (await _db.collection('students').doc(uid).get()).exists ||
+        (await _db.collection('admins').doc(uid).get()).exists;
+    if (complete) {
+      await _auth.signOut();
+      throw StateError(taken);
+    }
+    return cred;
   }
 
   /// Accepts an email, or a 10-digit Student ID for older accounts.
@@ -102,8 +150,12 @@ class AuthService {
     } on FirebaseAuthException catch (e) {
       // Students who linked a real email now log in with that email.
       if (!v.contains('@') &&
-          const {'invalid-credential', 'user-not-found', 'wrong-password',
-              'INVALID_LOGIN_CREDENTIALS'}.contains(e.code)) {
+          const {
+            'invalid-credential',
+            'user-not-found',
+            'wrong-password',
+            'INVALID_LOGIN_CREDENTIALS',
+          }.contains(e.code)) {
         throw StateError(
           'Incorrect Student ID or password. If you added an email to your '
           'account, log in with that email instead.',
@@ -114,25 +166,63 @@ class AuthService {
     final doc = await _db.collection('students').doc(cred.user!.uid).get();
     if (!doc.exists) {
       await _auth.signOut();
-      throw StateError('No student profile found for this account.');
+      final admin =
+          (await _db.collection('admins').doc(cred.user!.uid).get()).exists;
+      throw StateError(
+        admin
+            ? 'This is a USG / OSA admin account. Use the admin login.'
+            : 'Your registration was not finished. Open Register and enter '
+                  'the same email and password to complete it.',
+      );
     }
     await FirestoreService.instance.recordActivity(cred.user!.uid, 'sign_in');
   }
 
+  /// Message for accounts that cannot get a reset email: older accounts
+  /// registered with only a Student ID have no email on file.
+  static const legacyResetHelp =
+      'Accounts registered with only a Student ID have no email on file, so '
+      'a reset link cannot be sent. Visit the USG / OSA office with your '
+      'school ID to reset your password.';
+
   /// Sends a reset link. Unknown emails get the same response as known ones
-  /// so the form cannot be used to discover who has an account.
+  /// so the form cannot be used to discover who has an account. A Student
+  /// ID is refused outright (for every ID, existing or not), so the form
+  /// never reveals whether an ID is registered either.
   Future<void> sendPasswordReset(String email) async {
+    final e = email.trim();
+    if (RegExp(r'^\d+$').hasMatch(e) ||
+        e.toLowerCase().endsWith('@campuskuyog.app')) {
+      throw StateError(legacyResetHelp);
+    }
     try {
-      await _auth.sendPasswordResetEmail(email: email.trim());
-    } on FirebaseAuthException catch (e) {
-      if (e.code == 'user-not-found') return;
+      await _auth.sendPasswordResetEmail(email: e);
+    } on FirebaseAuthException catch (err) {
+      if (err.code == 'user-not-found') return;
       rethrow;
     }
   }
 
-  /// Completes a reset with the code from the email link (oobCode).
-  Future<void> confirmPasswordReset(String code, String newPassword) =>
-      _auth.confirmPasswordReset(code: code.trim(), newPassword: newPassword);
+  /// The one-time code in a reset link. Accepts the whole link from the
+  /// email (or any part of it containing `oobCode=`), or the code itself.
+  static String resetCodeFrom(String input) {
+    final t = input.trim();
+    final m = RegExp(r'oobCode=([^&#\s]+)').firstMatch(t);
+    if (m != null) return Uri.decodeComponent(m.group(1)!);
+    return t;
+  }
+
+  /// Checks a reset link before asking for a new password. Returns the
+  /// email of the account it resets; throws if expired, used or invalid.
+  Future<String> checkResetCode(String linkOrCode) =>
+      _auth.verifyPasswordResetCode(resetCodeFrom(linkOrCode));
+
+  /// Completes a reset with the link or code from the email.
+  Future<void> confirmPasswordReset(String linkOrCode, String newPassword) =>
+      _auth.confirmPasswordReset(
+        code: resetCodeFrom(linkOrCode),
+        newPassword: newPassword,
+      );
 
   /// Uploads the student ID photo (base64, compressed) for admin review and
   /// marks the account as pending.
@@ -188,7 +278,10 @@ class AuthService {
       throw StateError('Use your own email address.');
     }
     await user.reauthenticateWithCredential(
-      EmailAuthProvider.credential(email: user.email!, password: currentPassword),
+      EmailAuthProvider.credential(
+        email: user.email!,
+        password: currentPassword,
+      ),
     );
     await user.verifyBeforeUpdateEmail(email);
     await FirestoreService.instance.recordActivity(user.uid, 'profile_update');
@@ -290,7 +383,11 @@ class AuthService {
   Future<void> logout({String role = 'student'}) async {
     final uid = _auth.currentUser?.uid;
     if (uid != null) {
-      await FirestoreService.instance.recordActivity(uid, 'sign_out', role: role);
+      await FirestoreService.instance.recordActivity(
+        uid,
+        'sign_out',
+        role: role,
+      );
     }
     await PushService.instance.unregister();
     await _auth.signOut();
