@@ -106,6 +106,7 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
                       ),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
+                        isExpanded: true,
                         initialValue: _office,
                         decoration: const InputDecoration(
                           prefixIcon: Icon(Icons.apartment_rounded, size: 20),
@@ -156,7 +157,7 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
                       CustomTextField(
                         label: 'Single-use access code',
                         controller: _code,
-                        hint: 'KUYOG-XXXX',
+                        hint: 'KUYOG-XXXXXXXXXXXXXXXX',
                         prefixIcon: Icons.key_rounded,
                         validator: requiredField,
                       ),

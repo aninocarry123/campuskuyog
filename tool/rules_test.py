@@ -116,6 +116,14 @@ def case(name, expect, method, path, uid, *, resource=None, new=None,
     return name, tc
 
 
+STRONG = 'KUYOG-ABCD2345EFGH6789'   # format from tool/new_admin_code.py
+
+
+def admin_doc(code):
+    return {'fullName': 'New Admin', 'office': 'OSA', 'email': 'n@x',
+            'code': code, 'createdAt': NOW_MS}
+
+
 def upd(old, **changes):
     d = dict(old)
     d.update(changes)
@@ -943,6 +951,32 @@ CASES = [
          'admin1', resource={'fullName': 'A', 'email': 'a@x'}),
     case('student cannot revoke an admin', DENY, 'delete', 'admins/admin1',
          'req', resource={'fullName': 'A', 'email': 'a@x'}),
+
+    # --- admin access codes: unreadable, long, single-use
+    case('admin code: nobody can read (probe) a code', DENY, 'get',
+         f'adminCodes/{STRONG}', 'new', resource={'used': False}),
+    case('admin code: strong unused code is claimed', ALLOW, 'update',
+         f'adminCodes/{STRONG}', 'new', resource={'used': False},
+         new={'used': True, 'usedBy': 'new'}),
+    case('admin code: short code cannot be claimed', DENY, 'update',
+         'adminCodes/KUYOG-AB12', 'new', resource={'used': False},
+         new={'used': True, 'usedBy': 'new'}),
+    case('admin code: used code cannot be claimed again', DENY, 'update',
+         f'adminCodes/{STRONG}', 'new', resource={'used': True,
+                                                   'usedBy': 'other'},
+         new={'used': True, 'usedBy': 'new'}),
+    case('admin signup: with the strong code just claimed', ALLOW, 'create',
+         'admins/new', 'new', new=admin_doc(STRONG),
+         mocks=[m_get_after(f'adminCodes/{STRONG}',
+                            {'used': True, 'usedBy': 'new'})]),
+    case('admin signup: short code rejected even if claimed', DENY,
+         'create', 'admins/new', 'new', new=admin_doc('KUYOG-AB12'),
+         mocks=[m_get_after('adminCodes/KUYOG-AB12',
+                            {'used': True, 'usedBy': 'new'})]),
+    case('admin signup: code claimed by someone else', DENY, 'create',
+         'admins/new', 'new', new=admin_doc(STRONG),
+         mocks=[m_get_after(f'adminCodes/{STRONG}',
+                            {'used': True, 'usedBy': 'other'})]),
     case('admin suspends a student', ALLOW, 'update', 'students/req',
          'admin1', resource=student('req', '2024000001'),
          new=upd(student('req', '2024000001'), suspended=True,

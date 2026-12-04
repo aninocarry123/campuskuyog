@@ -209,6 +209,7 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
             ),
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               initialValue: _year,
               hint: const Text('Select year'),
               decoration: const InputDecoration(

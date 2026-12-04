@@ -855,6 +855,7 @@ class _HandoffScannerState extends State<HandoffScanner>
   Widget _errandPicker() {
     if (widget.candidates.length > 1) {
       return DropdownButtonFormField<String>(
+        isExpanded: true,
         initialValue: _selected,
         decoration: const InputDecoration(labelText: 'Errand'),
         items: [

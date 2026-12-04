@@ -238,10 +238,8 @@ class AuthService {
     try {
       final codeId = accessCode.trim().toUpperCase();
       final codeRef = _db.collection('adminCodes').doc(codeId);
-      final snap = await codeRef.get();
-      if (!snap.exists || snap.data()?['used'] == true) {
-        throw StateError('Invalid or already used access code.');
-      }
+      // Codes cannot be read (so they cannot be probed); a wrong, used or
+      // short code makes the write below fail instead.
       final batch = _db.batch();
       batch.update(codeRef, {'used': true, 'usedBy': uid});
       batch.set(_db.collection('admins').doc(uid), {
@@ -252,6 +250,12 @@ class AuthService {
         'createdAt': DateTime.now().millisecondsSinceEpoch,
       });
       await batch.commit();
+    } on FirebaseException catch (e) {
+      await cred.user!.delete();
+      if (e.code == 'permission-denied' || e.code == 'not-found') {
+        throw StateError('Invalid or already used access code.');
+      }
+      rethrow;
     } catch (e) {
       await cred.user!.delete();
       rethrow;

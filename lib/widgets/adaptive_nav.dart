@@ -424,25 +424,31 @@ class _BottomBar extends StatelessWidget {
     ),
     child: SafeArea(
       top: false,
-      child: SizedBox(
-        height: 68,
-        child: Row(
-          children: [
-            for (final (i, it) in items.indexed)
-              Expanded(
-                child: i == raisedIndex
-                    ? _Raised(
-                        item: it,
-                        selected: i == selected,
-                        onTap: () => onSelect(i),
-                      )
-                    : _BottomItem(
-                        item: it,
-                        selected: i == selected,
-                        onTap: () => onSelect(i),
-                      ),
-              ),
-          ],
+      // The bar has a fixed height, so labels stop growing at 1.2x even
+      // when the phone's font size is set larger (up to 2x on Android 14).
+      // Everything else in the app still follows the system font size.
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.2,
+        child: SizedBox(
+          height: 68,
+          child: Row(
+            children: [
+              for (final (i, it) in items.indexed)
+                Expanded(
+                  child: i == raisedIndex
+                      ? _Raised(
+                          item: it,
+                          selected: i == selected,
+                          onTap: () => onSelect(i),
+                        )
+                      : _BottomItem(
+                          item: it,
+                          selected: i == selected,
+                          onTap: () => onSelect(i),
+                        ),
+                ),
+            ],
+          ),
         ),
       ),
     ),
@@ -481,12 +487,18 @@ class _BottomItem extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              item.label,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: c,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  item.label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: c,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                  ),
+                ),
               ),
             ),
           ],
@@ -540,14 +552,20 @@ class _Raised extends StatelessWidget {
               ),
             ),
           ),
-          Transform.translate(
-            offset: const Offset(0, -4),
-            child: Text(
-              item.label,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                color: AppColors.primaryDark,
+          Flexible(
+            child: Transform.translate(
+              offset: const Offset(0, -4),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  item.label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    color: AppColors.primaryDark,
+                  ),
+                ),
               ),
             ),
           ),

@@ -485,11 +485,16 @@ class _RunnerSummaryState extends State<_RunnerSummary> {
                   ],
                 ),
               ),
-              Text(
-                s.available ? 'Available' : 'On break',
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: s.available ? AppColors.primary : AppColors.textMuted,
+              Flexible(
+                child: Text(
+                  s.available ? 'Available' : 'On break',
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: s.available
+                        ? AppColors.primary
+                        : AppColors.textMuted,
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -541,9 +546,18 @@ class _MiniStat extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text(
-              value,
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
             ),
             if (star)
               const Icon(
@@ -556,6 +570,7 @@ class _MiniStat extends StatelessWidget {
         const SizedBox(height: 2),
         Text(
           label,
+          textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
         ),
       ],

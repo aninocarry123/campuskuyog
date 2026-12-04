@@ -2,6 +2,11 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The camera is optional (QR scan, receipt and ID photos all have a
+         PIN or gallery fallback). Without these lines the CAMERA permission
+         makes the Play Store hide the app from devices with no rear camera. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <application
         android:label="CampusKuyog"
         android:name="${applicationName}"

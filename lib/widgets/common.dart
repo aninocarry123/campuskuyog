@@ -458,32 +458,39 @@ class KeyValueRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 5),
-    child: Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: bold ? 15 : 14,
-            fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
-            color: bold ? AppColors.text : AppColors.textMuted,
-          ),
-        ),
-        const SizedBox(width: 16),
-        // Long values (locations, names, notes) wrap instead of overflowing.
-        Flexible(
-          child: Text(
-            value,
-            textAlign: TextAlign.right,
-            style: TextStyle(
-              fontSize: bold ? 17 : 14,
-              fontWeight: bold ? FontWeight.w800 : FontWeight.w700,
-              color: valueColor ?? AppColors.text,
+    child: LayoutBuilder(
+      builder: (context, c) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Capped so a large phone font size wraps the label instead of
+          // pushing the value off screen.
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: c.maxWidth * 0.45),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: bold ? 15 : 14,
+                fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
+                color: bold ? AppColors.text : AppColors.textMuted,
+              ),
             ),
           ),
-        ),
-      ],
+          const SizedBox(width: 16),
+          // Long values (locations, names, notes) wrap instead of overflowing.
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: bold ? 17 : 14,
+                fontWeight: bold ? FontWeight.w800 : FontWeight.w700,
+                color: valueColor ?? AppColors.text,
+              ),
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }

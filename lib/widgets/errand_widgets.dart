@@ -411,12 +411,16 @@ class VerifiedBadge extends StatelessWidget {
             color: c,
           ),
           const SizedBox(width: 4),
-          Text(
-            verificationLabel(status),
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: onDark ? Colors.white : c,
+          Flexible(
+            child: Text(
+              verificationLabel(status),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: onDark ? Colors.white : c,
+              ),
             ),
           ),
         ],

@@ -89,10 +89,18 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/config/registration).data.get('requireRoster', false) == true;
     }
 
+    // Admin access codes must be long and random (tool/new_admin_code.py):
+    // KUYOG- then at least 12 letters/digits. Short codes could be guessed,
+    // and a guessed code makes the guesser an admin.
+    function strongCode(code) {
+      return code is string && code.matches('^KUYOG-[A-Z0-9]{12,40}$');
+    }
+
     // Admin accounts: created once with a single-use code (adminCodes).
     match /admins/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
       allow create: if signedIn() && request.auth.uid == uid
+        && strongCode(request.resource.data.code)
         && getAfter(/databases/$(database)/documents/adminCodes/$(request.resource.data.code)).data.usedBy == request.auth.uid;
       allow update: if false;
       // Another admin can revoke access (never their own, so at least one
@@ -100,10 +108,13 @@ service cloud.firestore {
       allow delete: if isAdmin() && request.auth.uid != uid;
     }
 
-    // Seed codes in the console: doc id KUYOG-XXXX, field used = false.
+    // Seed codes in the console: doc id from tool/new_admin_code.py, field
+    // used = false. Nobody can read codes, so they cannot be probed one by
+    // one; the app learns a code is wrong when using it fails.
     match /adminCodes/{code} {
-      allow get: if signedIn();
+      allow get: if false;
       allow update: if signedIn()
+        && strongCode(code)
         && resource.data.used == false
         && request.resource.data.used == true
         && request.resource.data.usedBy == request.auth.uid

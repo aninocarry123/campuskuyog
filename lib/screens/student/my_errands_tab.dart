@@ -92,47 +92,54 @@ class MyErrandsTab extends StatelessWidget {
               children: [
                 Padding(
                   padding: EdgeInsets.fromLTRB(g, 12, g, 0),
-                  child: Row(
+                  // Wrap, not Row: with a large phone font size the buttons
+                  // move under the title instead of overflowing.
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Expanded(
-                        child: Text(
-                          runnerMode ? 'Errands I run' : 'My requests',
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
-                          ),
+                      Text(
+                        runnerMode ? 'Errands I run' : 'My requests',
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                      TextButton.icon(
-                        onPressed: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => TransactionHistoryScreen(
-                              uid: student.uid,
-                              initialFilter: runnerMode ? 2 : 1,
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => TransactionHistoryScreen(
+                                  uid: student.uid,
+                                  initialFilter: runnerMode ? 2 : 1,
+                                ),
+                              ),
                             ),
+                            icon: Icon(
+                              runnerMode
+                                  ? Icons.savings_outlined
+                                  : Icons.receipt_long_outlined,
+                              size: 18,
+                            ),
+                            label: Text(runnerMode ? 'Earnings' : 'History'),
                           ),
-                        ),
-                        icon: Icon(
-                          runnerMode
-                              ? Icons.savings_outlined
-                              : Icons.receipt_long_outlined,
-                          size: 18,
-                        ),
-                        label: Text(runnerMode ? 'Earnings' : 'History'),
+                          if (!runnerMode)
+                            FilledButton.icon(
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      PostErrandScreen(student: student),
+                                ),
+                              ),
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              label: const Text('Post'),
+                            ),
+                        ],
                       ),
-                      if (!runnerMode)
-                        FilledButton.icon(
-                          onPressed: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  PostErrandScreen(student: student),
-                            ),
-                          ),
-                          icon: const Icon(Icons.add_rounded, size: 18),
-                          label: const Text('Post'),
-                        ),
                     ],
                   ),
                 ),

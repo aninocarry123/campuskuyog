@@ -585,6 +585,10 @@ class VerificationPage extends StatelessWidget {
                             child: Image.memory(
                               base64Decode('${v['image']}'),
                               fit: BoxFit.cover,
+                              // Thumbnail in a list of requests; tapping
+                              // opens the full-size photo.
+                              cacheWidth: 800,
+                              gaplessPlayback: true,
                               errorBuilder: (_, _, _) => const ColoredBox(
                                 color: AppColors.field,
                                 child: Center(child: Text('Image unreadable')),

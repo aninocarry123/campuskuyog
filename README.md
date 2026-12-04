@@ -80,6 +80,22 @@ The release build is still signed with the debug key. Before publishing to
 the Play Store, create an upload key and set `signingConfig` in
 `android/app/build.gradle.kts`.
 
+## Adding an administrator
+
+Admin accounts are created with a single-use access code:
+
+1. `python tool/new_admin_code.py` prints a random code
+   (`KUYOG-` + 16 letters/digits). Nothing is written anywhere.
+2. Firebase console → Firestore → `adminCodes` → Add document: document ID
+   = the code, field `used` (boolean) = `false`.
+3. Give the code privately to the new administrator, who enters it on the
+   admin sign-up screen. It stops working once used.
+
+The rules reject codes shorter than 12 characters after `KUYOG-`, and nobody
+can read the `adminCodes` collection, so codes cannot be guessed or probed.
+To remove an administrator, another admin revokes their access in the admin
+**System Settings** page (requirement 20).
+
 ## Deploying the backend
 
 ```bash

@@ -46,6 +46,9 @@ class StudentAvatar extends StatelessWidget {
           _bytes(uid, b64),
           width: size,
           height: size,
+          // Decode at the size shown, not the stored 400x400: feeds show
+          // many small avatars at once.
+          cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
           fit: BoxFit.cover,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => InitialsAvatar(name, size: size),

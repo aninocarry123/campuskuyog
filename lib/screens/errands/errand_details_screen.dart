@@ -428,6 +428,10 @@ class _ReceiptCard extends StatelessWidget {
                       base64Decode(img),
                       fit: BoxFit.cover,
                       width: double.infinity,
+                      // The preview is at most 260 high: no need to decode
+                      // the full photo. Tapping opens it at full size.
+                      cacheWidth: 800,
+                      gaplessPlayback: true,
                     ),
                   ),
                 ),

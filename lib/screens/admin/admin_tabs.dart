@@ -381,6 +381,7 @@ class AdminErrands extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue: status,
                 items: AppConstants.allStatuses
                     .map(
