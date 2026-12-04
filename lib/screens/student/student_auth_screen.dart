@@ -132,7 +132,7 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
     CustomTextField(
       label: 'Email address',
       controller: _id,
-      hint: 'you@school.edu.ph',
+      hint: 'you@email.com',
       prefixIcon: Icons.mail_outline_rounded,
       keyboardType: TextInputType.emailAddress,
       validator: emailField,
@@ -198,7 +198,7 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
         CustomTextField(
           label: 'Email address',
           controller: _email,
-          hint: 'you@school.edu.ph',
+          hint: 'you@email.com',
           prefixIcon: Icons.mail_outline_rounded,
           keyboardType: TextInputType.emailAddress,
           validator: emailField,

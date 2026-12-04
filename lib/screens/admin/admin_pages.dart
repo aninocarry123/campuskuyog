@@ -344,7 +344,7 @@ class UserManagementPage extends StatelessWidget {
     final email = await promptText(
       context,
       title: 'Add login email for ${s.fullName}',
-      hint: 'student@school.edu.ph',
+      hint: 'student@email.com',
       message:
           'Only for older accounts registered with a Student ID '
           '(${s.studentId}). Check the student’s school ID in person first. '

@@ -135,7 +135,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           CustomTextField(
             label: 'Email address',
             controller: _email,
-            hint: 'you@school.edu.ph',
+            hint: 'you@email.com',
             prefixIcon: Icons.mail_outline_rounded,
             keyboardType: TextInputType.emailAddress,
             validator: _validateEmail,
@@ -608,7 +608,7 @@ class _LinkEmailScreenState extends State<LinkEmailScreen> {
           CustomTextField(
             label: 'Your email address',
             controller: _email,
-            hint: 'you@school.edu.ph',
+            hint: 'you@email.com',
             prefixIcon: Icons.mail_outline_rounded,
             keyboardType: TextInputType.emailAddress,
             validator: emailField,
