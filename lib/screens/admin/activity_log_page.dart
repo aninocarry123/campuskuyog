@@ -38,6 +38,7 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
     'suspend_account' => 'Suspended account',
     'reinstate_account' => 'Reactivated account',
     'revoke_admin' => 'Revoked admin access',
+    'link_email' => 'Added login email (older account)',
     'roster_import' => 'Imported Student ID roster',
     'roster_required_on' => 'Turned roster check on',
     'roster_required_off' => 'Turned roster check off',

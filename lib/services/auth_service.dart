@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:http/http.dart' as http;
 
 import '../models/student_model.dart';
 import '../utils/app_constants.dart';
@@ -132,42 +135,29 @@ class AuthService {
     return cred;
   }
 
-  /// Accepts an email, or a 10-digit Student ID for older accounts.
-  Future<void> loginStudent(String idOrEmail, String password) async {
-    final v = idOrEmail.trim();
-    if (!v.contains('@') && !RegExp(r'^\d{10}$').hasMatch(v)) {
+  /// Logs a student in with their email and password. The Student ID is
+  /// for verification only; older Student ID-only accounts first link an
+  /// email ([linkLegacyEmail]) and then log in with it.
+  Future<void> loginStudent(String email, String password) async {
+    final v = email.trim();
+    if (!v.contains('@')) {
       throw StateError(
-        'A Student ID has exactly 10 digits (you typed ${v.length}). '
-        'Or log in with your email.',
+        'Log in with your email address. Registered with only a Student ID? '
+        'Tap "Registered with only a Student ID?" below to add your email.',
       );
     }
-    final UserCredential cred;
-    try {
-      cred = await _auth.signInWithEmailAndPassword(
-        email: v.contains('@') ? v : AppConstants.studentEmail(v),
-        password: password,
-      );
-    } on FirebaseAuthException catch (e) {
-      // Students who linked a real email now log in with that email.
-      if (!v.contains('@') &&
-          const {
-            'invalid-credential',
-            'user-not-found',
-            'wrong-password',
-            'INVALID_LOGIN_CREDENTIALS',
-          }.contains(e.code)) {
-        throw StateError(
-          'Incorrect Student ID or password. If you added an email to your '
-          'account, log in with that email instead.',
-        );
-      }
-      rethrow;
+    if (v.toLowerCase().endsWith('@campuskuyog.app')) {
+      throw StateError('Log in with your own email address.');
     }
-    final doc = await _db.collection('students').doc(cred.user!.uid).get();
+    final cred = await _auth.signInWithEmailAndPassword(
+      email: v,
+      password: password,
+    );
+    final uid = cred.user!.uid;
+    final doc = await _db.collection('students').doc(uid).get();
     if (!doc.exists) {
       await _auth.signOut();
-      final admin =
-          (await _db.collection('admins').doc(cred.user!.uid).get()).exists;
+      final admin = (await _db.collection('admins').doc(uid).get()).exists;
       throw StateError(
         admin
             ? 'This is a USG / OSA admin account. Use the admin login.'
@@ -175,15 +165,110 @@ class AuthService {
                   'the same email and password to complete it.',
       );
     }
-    await FirestoreService.instance.recordActivity(cred.user!.uid, 'sign_in');
+    // An older account whose new login email was just confirmed: show the
+    // same email in the profile.
+    final loginEmail = cred.user!.email ?? '';
+    if (loginEmail.isNotEmpty &&
+        '${doc.data()?['email'] ?? ''}'.toLowerCase() !=
+            loginEmail.toLowerCase()) {
+      try {
+        await _db.collection('students').doc(uid).update({
+          'email': loginEmail,
+        });
+      } catch (_) {}
+    }
+    await FirestoreService.instance.recordActivity(uid, 'sign_in');
+  }
+
+  /// Older accounts registered with only a Student ID: adds a real login
+  /// email to the SAME account (same uid, so every errand, message, point
+  /// and record stays). Needs the current password, and the change only
+  /// happens when the student opens the confirmation link sent to
+  /// [newEmail], which proves they own it. Leaves the student signed out.
+  Future<void> linkLegacyEmail({
+    required String studentId,
+    required String password,
+    required String newEmail,
+  }) async {
+    final id = studentId.trim();
+    final email = newEmail.trim();
+    if (!RegExp(r'^\d{10}$').hasMatch(id)) {
+      throw StateError('Enter your 10-digit Student ID.');
+    }
+    if (email.toLowerCase().endsWith('@campuskuyog.app')) {
+      throw StateError('Use your own email address.');
+    }
+    final UserCredential cred;
+    try {
+      cred = await _auth.signInWithEmailAndPassword(
+        email: AppConstants.studentEmail(id),
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'too-many-requests' ||
+          e.code == 'network-request-failed' ||
+          e.code == 'user-disabled') {
+        rethrow;
+      }
+      // Same reply for a wrong password, an unknown ID and an ID that
+      // already uses an email, so the form reveals nothing about accounts.
+      throw StateError(
+        'Incorrect Student ID or password, or this account already logs in '
+        'with an email. Forgot the password? Visit the USG / OSA office.',
+      );
+    }
+    try {
+      await cred.user!.verifyBeforeUpdateEmail(email);
+      await FirestoreService.instance.recordActivity(
+        cred.user!.uid,
+        'profile_update',
+      );
+    } finally {
+      await _auth.signOut();
+    }
+  }
+
+  /// Admin: gives an older Student ID-only account a login email after
+  /// checking the student's school ID in person (for students who forgot
+  /// their password). Runs on the server (netlify/functions/link-email.js);
+  /// the student then uses "Forgot password?" with that email.
+  Future<void> adminLinkEmail({
+    required String studentUid,
+    required String email,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Please log in again.');
+    final http.Response res;
+    try {
+      res = await http
+          .post(
+            Uri.parse(AppConstants.linkEmailEndpoint),
+            headers: {
+              'Authorization': 'Bearer ${await user.getIdToken()}',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'studentUid': studentUid, 'email': email.trim()}),
+          )
+          .timeout(const Duration(seconds: 20));
+    } catch (_) {
+      throw StateError('You appear to be offline. Check your connection.');
+    }
+    if (res.statusCode == 200) return;
+    String msg = 'Could not link the email. Try again.';
+    try {
+      msg = '${(jsonDecode(res.body) as Map)['error'] ?? msg}';
+    } catch (_) {}
+    throw StateError(msg);
   }
 
   /// Message for accounts that cannot get a reset email: older accounts
   /// registered with only a Student ID have no email on file.
   static const legacyResetHelp =
-      'Accounts registered with only a Student ID have no email on file, so '
-      'a reset link cannot be sent. Visit the USG / OSA office with your '
-      'school ID to reset your password.';
+      'Registered with only a Student ID? Your account has no email yet, so '
+      'a reset link cannot be sent. If you know your password, add your email '
+      'from the login screen ("Registered with only a Student ID?"). If you '
+      'forgot it, visit the USG / OSA office with your school ID: they will '
+      'add your email, then use Forgot password here.';
 
   /// Sends a reset link. Unknown emails get the same response as known ones
   /// so the form cannot be used to discover who has an account. A Student

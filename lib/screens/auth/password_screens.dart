@@ -500,3 +500,157 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     ),
   ];
 }
+
+// ------------------------------------------------------- older accounts
+
+/// Older accounts registered with only a Student ID: add a login email to
+/// the same account (same uid, all data kept). Needs the current password;
+/// the email only becomes the login after its confirmation link is opened.
+class LinkEmailScreen extends StatefulWidget {
+  /// Replaces [AuthService.linkLegacyEmail] in tests.
+  final Future<void> Function(String id, String password, String email)?
+  linkEmail;
+  const LinkEmailScreen({super.key, this.linkEmail});
+  @override
+  State<LinkEmailScreen> createState() => _LinkEmailScreenState();
+}
+
+class _LinkEmailScreenState extends State<LinkEmailScreen> {
+  final _form = GlobalKey<FormState>();
+  final _id = TextEditingController();
+  final _pass = TextEditingController();
+  final _email = TextEditingController();
+  bool _loading = false;
+  String? _sentTo;
+
+  Future<void> _submit() async {
+    FocusScope.of(context).unfocus();
+    if (_loading || !_form.currentState!.validate()) return;
+    setState(() => _loading = true);
+    try {
+      final email = _email.text.trim();
+      await (widget.linkEmail ??
+          (id, p, e) => AuthService.instance.linkLegacyEmail(
+            studentId: id,
+            password: p,
+            newEmail: e,
+          ))(_id.text.trim(), _pass.text, email);
+      if (mounted) setState(() => _sentTo = email);
+    } catch (e) {
+      if (mounted) showMsg(context, errText(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_id, _pass, _email]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AppShell(
+    title: 'Add your email',
+    showBack: true,
+    body: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Heading(
+            tag: 'Older accounts',
+            title: _sentTo == null
+                ? 'Add an email to your account'
+                : 'Check your email',
+            subtitle: _sentTo == null
+                ? 'CampusKuyog now logs in with email. Your errands, messages, '
+                      'points and history stay with your account.'
+                : null,
+          ),
+          if (_sentTo == null) _formCard() else _sentCard(_sentTo!),
+          InfoBox.text(
+            'Forgot your password? Visit the USG / OSA office with your school '
+            'ID. They will add your email, then use "Forgot password?" on the '
+            'login screen.',
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _formCard() => CardBox(
+    padding: const EdgeInsets.all(20),
+    child: Form(
+      key: _form,
+      child: Column(
+        children: [
+          CustomTextField(
+            label: 'Student ID number',
+            controller: _id,
+            hint: '2024123456',
+            prefixIcon: Icons.badge_outlined,
+            keyboardType: TextInputType.number,
+            maxLength: 10,
+            validator: (v) => RegExp(r'^\d{10}$').hasMatch((v ?? '').trim())
+                ? null
+                : 'Enter your 10-digit Student ID',
+          ),
+          CustomTextField(
+            label: 'Current password',
+            controller: _pass,
+            obscureText: true,
+            prefixIcon: Icons.lock_outline_rounded,
+            validator: requiredField,
+          ),
+          CustomTextField(
+            label: 'Your email address',
+            controller: _email,
+            hint: 'you@school.edu.ph',
+            prefixIcon: Icons.mail_outline_rounded,
+            keyboardType: TextInputType.emailAddress,
+            validator: emailField,
+          ),
+          CustomButton(
+            label: 'Send confirmation link',
+            icon: Icons.send_rounded,
+            isLoading: _loading,
+            onPressed: _submit,
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _sentCard(String email) => CardBox(
+    padding: const EdgeInsets.all(20),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Center(
+          child: IconBadge(
+            Icons.mark_email_read_rounded,
+            color: AppColors.success,
+            size: 60,
+          ),
+        ),
+        const SizedBox(height: 14),
+        _Step(1, 'Open the email we sent to $email (check Spam too).'),
+        const _Step(2, 'Tap the link to confirm the address.'),
+        _Step(
+          3,
+          'Log in with $email and your same password. Your Student ID no '
+          'longer works for logging in.',
+        ),
+        const SizedBox(height: 8),
+        CustomButton(
+          label: 'Back to log in',
+          icon: Icons.login_rounded,
+          onPressed: () => backToLogin(context),
+        ),
+      ],
+    ),
+  );
+}

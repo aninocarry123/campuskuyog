@@ -106,8 +106,18 @@ To remove an administrator, another admin revokes their access in the admin
   an older failed registration is completed when the student registers
   again with the same email and password. A confirmation link is emailed
   (not required to continue).
-- **Login** is by email. Older accounts registered with only a Student ID
-  (`<id>@campuskuyog.app` logins) still log in with the Student ID.
+- **Login** is by email and password only. The Student ID is for
+  verification, not for logging in.
+- **Older Student ID-only accounts** (`<id>@campuskuyog.app` logins) add an
+  email to the *same* account (same uid: errands, messages, points, hours
+  and history stay). Students who know their password use **Registered
+  with only a Student ID?** on the login screen: Student ID + current
+  password + email, then they open the confirmation link sent to that
+  email. Students who forgot their password go to USG / OSA: after
+  checking their school ID, an admin uses **Users → ⋮ → Add login email
+  (older account)** (`netlify/functions/link-email.js`, admin-only, logged
+  in adminLogs); the student then uses **Forgot password?** with that
+  email, which proves they own it.
 - **Forgot password** sends Firebase Authentication's reset email. Its link
   opens Firebase's secure page (`activity-57280.firebaseapp.com/__/auth/action`),
   where the new password is saved; the student then logs in with it. If the
@@ -115,10 +125,9 @@ To remove an administrator, another admin revokes their access in the admin
   Paste it here**). Links work once and expire after 1 hour. The app gives
   the same reply whether or not an email has an account, and allows one
   request per minute per device (Firebase adds its own limits).
-- **Student ID-only accounts** have no email, so they cannot get a reset
-  link; the student resets the password at the USG / OSA office. The form
-  refuses every Student ID the same way, so it never reveals which IDs
-  exist.
+- **Student ID-only accounts** have no email until they add one (above),
+  so they cannot get a reset link before that. The form refuses every
+  Student ID the same way, so it never reveals which IDs exist.
 
 Reset emails come from `noreply@activity-57280.firebaseapp.com`. In the
 Firebase console → Project settings → General, set **Public-facing name**

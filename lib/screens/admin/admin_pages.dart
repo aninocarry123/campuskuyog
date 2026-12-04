@@ -337,6 +337,43 @@ class UserManagementPage extends StatelessWidget {
       ? reactivateFlow(context, data, s.uid)
       : suspendFlow(context, data, s.uid);
 
+  /// For an older Student ID-only account whose owner forgot the password:
+  /// after checking their school ID in person, add their email to the same
+  /// account; they then reset the password with "Forgot password?".
+  Future<void> _linkEmail(BuildContext context, StudentModel s) async {
+    final email = await promptText(
+      context,
+      title: 'Add login email for ${s.fullName}',
+      hint: 'student@school.edu.ph',
+      message:
+          'Only for older accounts registered with a Student ID '
+          '(${s.studentId}). Check the student’s school ID in person first. '
+          'The account, its errands and points stay the same; the student '
+          'then uses "Forgot password?" with this email.',
+      confirm: 'Add email',
+    );
+    if (email == null || !context.mounted) return;
+    if (emailField(email) != null) {
+      showMsg(context, 'Enter a valid email address.');
+      return;
+    }
+    try {
+      await AuthService.instance.adminLinkEmail(
+        studentUid: s.uid,
+        email: email,
+      );
+      if (context.mounted) {
+        showMsg(
+          context,
+          'Email added. Ask ${s.firstName} to tap "Forgot password?" and '
+          'enter $email.',
+        );
+      }
+    } catch (e) {
+      if (context.mounted) showMsg(context, errText(e));
+    }
+  }
+
   void _trace(BuildContext context, StudentModel s) => Navigator.push(
     context,
     MaterialPageRoute(builder: (_) => StudentTraceScreen(uid: s.uid)),
@@ -348,11 +385,16 @@ class UserManagementPage extends StatelessWidget {
         onSelected: (v) {
           if (v == 'trace') _trace(context, s);
           if (v == 'suspend') _suspend(context, s);
+          if (v == 'email') _linkEmail(context, s);
         },
         itemBuilder: (_) => [
           const PopupMenuItem(
             value: 'trace',
             child: Text('View activity & data'),
+          ),
+          const PopupMenuItem(
+            value: 'email',
+            child: Text('Add login email (older account)'),
           ),
           PopupMenuItem(
             value: 'suspend',

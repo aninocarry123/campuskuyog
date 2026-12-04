@@ -27,6 +27,7 @@ class AuthGate extends StatelessWidget {
     AppRoutes.adminAccess,
     AppRoutes.forgotPassword,
     AppRoutes.resetPassword,
+    AppRoutes.linkEmail,
   };
 
   static void _closeProtectedScreens(BuildContext context) {

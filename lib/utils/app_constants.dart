@@ -170,6 +170,11 @@ class AppConstants {
   static const String pushEndpoint =
       'https://campuskuyog-push.netlify.app/.netlify/functions/send-push';
 
+  /// Admin-only Netlify Function that gives an older Student ID-only
+  /// account a login email (netlify/functions/link-email.js).
+  static const String linkEmailEndpoint =
+      'https://campuskuyog-push.netlify.app/.netlify/functions/link-email';
+
   /// QR payload prefix: `ck:errandId:pin`
   static const String qrPrefix = 'ck';
 

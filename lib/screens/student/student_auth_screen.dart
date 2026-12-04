@@ -101,7 +101,7 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
               tag: 'Student',
               title: login ? 'Welcome back' : 'Create your account',
               subtitle: login
-                  ? 'Log in with your email. Older accounts can use their Student ID.'
+                  ? 'Log in with the email and password you registered with.'
                   : 'After registering, upload your student ID so USG/OSA can verify you.',
             ),
             PillToggle(
@@ -130,12 +130,12 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
 
   List<Widget> _loginFields() => [
     CustomTextField(
-      label: 'Email or Student ID',
+      label: 'Email address',
       controller: _id,
       hint: 'you@school.edu.ph',
-      prefixIcon: Icons.alternate_email_rounded,
+      prefixIcon: Icons.mail_outline_rounded,
       keyboardType: TextInputType.emailAddress,
-      validator: requiredField,
+      validator: emailField,
     ),
     CustomTextField(
       label: 'Password',
@@ -153,6 +153,13 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
     ),
     const SizedBox(height: 8),
     CustomButton(label: 'Log in', isLoading: _loading, onPressed: _submit),
+    const SizedBox(height: 8),
+    Center(
+      child: TextButton(
+        onPressed: () => Navigator.pushNamed(context, AppRoutes.linkEmail),
+        child: const Text('Registered with only a Student ID?'),
+      ),
+    ),
   ];
 
   List<Widget> _registerFields(bool wide) {

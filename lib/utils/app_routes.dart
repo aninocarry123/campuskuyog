@@ -11,6 +11,7 @@ class AppRoutes {
   static const String adminAccess = '/admin';
   static const String forgotPassword = '/forgot-password';
   static const String resetPassword = '/reset-password';
+  static const String linkEmail = '/link-email';
 
   /// Opens the reset screen directly when a Firebase reset link points at
   /// the web app (…/?mode=resetPassword&oobCode=…).
@@ -32,6 +33,8 @@ class AppRoutes {
         page = const ForgotPasswordScreen();
       case resetPassword:
         page = const ResetPasswordScreen();
+      case linkEmail:
+        page = const LinkEmailScreen();
       default:
         page = const AuthGate();
     }

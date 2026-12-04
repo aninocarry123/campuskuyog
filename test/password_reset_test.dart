@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_app/screens/auth/password_screens.dart';
+import 'package:my_app/screens/student/student_auth_screen.dart';
 import 'package:my_app/services/auth_service.dart';
 import 'package:my_app/utils/ui.dart';
 
@@ -132,6 +133,66 @@ void main() {
     testWidgets('explains recovery for Student ID-only accounts', (t) async {
       await _pump(t, ForgotPasswordScreen(sendReset: (_) async {}));
       expect(find.text(AuthService.legacyResetHelp), findsOne);
+    });
+  });
+
+  group('Email-only login', () {
+    testWidgets('a Student ID is not accepted as a login', (t) async {
+      await _pump(t, const StudentAuthScreen());
+      expect(find.text('Email address'), findsOne);
+      expect(find.text('Email or Student ID'), findsNothing);
+      await _type(t, 'Email address', '2024123456');
+      await _type(t, 'Password', 'whatever1');
+      await t.ensureVisible(find.widgetWithText(FilledButton, 'Log in'));
+      await t.tap(find.widgetWithText(FilledButton, 'Log in'));
+      await t.pump();
+      expect(find.text('Enter a valid email address'), findsOne);
+      expect(find.text('Registered with only a Student ID?'), findsOne);
+    });
+  });
+
+  group('Older Student ID-only accounts: add an email', () {
+    testWidgets('checks the form, then explains the next steps', (t) async {
+      final calls = <List<String>>[];
+      await _pump(
+        t,
+        LinkEmailScreen(linkEmail: (i, p, e) async => calls.add([i, p, e])),
+      );
+      await t.ensureVisible(find.text('Send confirmation link'));
+      await t.tap(find.text('Send confirmation link'));
+      await t.pump();
+      expect(find.text('Enter your 10-digit Student ID'), findsOne);
+      expect(calls, isEmpty);
+
+      await _type(t, 'Student ID number', '2020000001');
+      await _type(t, 'Current password', 'oldpass12');
+      await _type(t, 'Your email address', ' juan@school.edu.ph ');
+      await t.ensureVisible(find.text('Send confirmation link'));
+      await t.tap(find.text('Send confirmation link'));
+      await t.pumpAndSettle();
+      expect(calls, [
+        ['2020000001', 'oldpass12', 'juan@school.edu.ph'],
+      ]);
+      expect(find.text('Check your email'), findsOne);
+      expect(find.textContaining('Log in with juan@school.edu.ph'), findsOne);
+    });
+
+    testWidgets('shows the reason when linking fails', (t) async {
+      await _pump(
+        t,
+        LinkEmailScreen(
+          linkEmail: (_, _, _) async =>
+              throw StateError('Incorrect Student ID or password'),
+        ),
+      );
+      await _type(t, 'Student ID number', '2020000001');
+      await _type(t, 'Current password', 'wrong');
+      await _type(t, 'Your email address', 'juan@school.edu.ph');
+      await t.ensureVisible(find.text('Send confirmation link'));
+      await t.tap(find.text('Send confirmation link'));
+      await t.pumpAndSettle();
+      expect(find.text('Incorrect Student ID or password'), findsOne);
+      expect(find.text('Check your email'), findsNothing);
     });
   });
 
