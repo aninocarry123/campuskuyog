@@ -141,7 +141,13 @@ class _StudentShellState extends State<StudentShell> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          duration: const Duration(seconds: 5),
+          // Short, and it really closes on its own: a SnackBar with an
+          // action otherwise stays until tapped. Swipe or × closes it sooner.
+          duration: const Duration(seconds: 3),
+          persist: false,
+          behavior: SnackBarBehavior.floating,
+          dismissDirection: DismissDirection.horizontal,
+          showCloseIcon: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
