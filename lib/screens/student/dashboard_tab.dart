@@ -757,6 +757,24 @@ class _ActiveRunBanner extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               StatusPill(errand.status),
+              // Why the feed is locked, and that it will not stay that way.
+              if (errand.hasCancelRequest) ...[
+                const SizedBox(height: 6),
+                Text(
+                  errand.isEscalated
+                      ? 'USG/OSA is settling the cancellation. You can accept '
+                            'new errands once they decide.'
+                      : errand.canEscalateCancel
+                      ? 'No answer to the cancellation request. Open it to '
+                            'send it to USG/OSA.'
+                      : 'Cancellation requested. Answer due '
+                            '${fmtDateTime(errand.cancelReplyBy ?? errand.deadline)}.',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: AppColors.warning,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

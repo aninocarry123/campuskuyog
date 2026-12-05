@@ -62,6 +62,11 @@ class AppConstants {
   /// `overdueGrace()` in firestore.rules.
   static const int overdueCancelGraceMinutes = 15;
 
+  /// How long the other side has to answer a cancellation request before
+  /// it goes to USG/OSA. Must match `cancelTimeout()` in firestore.rules
+  /// and CANCEL_RESPONSE_MINUTES of the Netlify job.
+  static const int cancelResponseMinutes = 30;
+
   /// Statuses only the requester, the runner and admins may see.
   static const Set<String> hiddenStatuses = {
     statusPendingReview,

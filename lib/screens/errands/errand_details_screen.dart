@@ -77,8 +77,14 @@ class _Details extends StatelessWidget {
     final info = <Widget>[
       _HeaderCard(errand: errand, roleLabel: _roleLabel),
       _InfoCard(errand: errand),
-      if ((_isRequester || _isRunner) && errand.hasReceipt)
-        _ReceiptCard(errandId: errand.id),
+      if (errand.hasReceipt)
+        _isRequester || _isRunner
+            ? _ReceiptCard(errandId: errand.id)
+            // USG/OSA check the receipt when settling a cancellation.
+            : AdminOnly(
+                uid: uid,
+                child: _ReceiptCard(errandId: errand.id),
+              ),
       const SectionLabel('Progress'),
       CardBox(padding: const EdgeInsets.all(18), child: StatusTimeline(errand)),
     ];
@@ -248,6 +254,22 @@ class _Details extends StatelessWidget {
           'Disputed: ${e.disputeReason.isEmpty ? 'under review' : e.disputeReason}. '
           'USG/OSA will review and contact both parties.',
           tone: InfoTone.danger,
+        ),
+      );
+    }
+    if (!party && e.settlementStatus != null) {
+      out.add(
+        AdminOnly(
+          uid: uid,
+          child: AdminSettlementCard(errand: e, adminUid: uid),
+        ),
+      );
+    }
+    if (!party && (e.hasCancelRequest || e.isOverdue)) {
+      out.add(
+        AdminOnly(
+          uid: uid,
+          child: AdminCancelReviewCard(errand: e, adminUid: uid),
         ),
       );
     }

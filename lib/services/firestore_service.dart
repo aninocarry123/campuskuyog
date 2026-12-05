@@ -190,11 +190,18 @@ class FirestoreService {
       ? 0
       : (u == AppConstants.urgencyNow ? 1 : 2);
 
-  /// Transaction + security rule ensure only one runner can win.
+  /// Transaction + security rules ensure only one runner can win, and that
+  /// a runner has one running errand at a time: the runner's lock
+  /// (`runnerActive/{uid}`) is written in the same transaction, and the
+  /// rules refuse it while the errand it points at is still running. A lock
+  /// whose errand ended any way at all (completed, cancelled, released,
+  /// expired, deleted) never blocks.
   Future<void> acceptErrand(String errandId, String runnerId) {
     final ref = _errands.doc(errandId);
+    final lockRef = _db.collection('runnerActive').doc(runnerId);
     return _db.runTransaction((tx) async {
       final data = (await tx.get(ref)).data();
+      final lock = (await tx.get(lockRef)).data();
       if (data == null ||
           data['runnerId'] != null ||
           data['status'] != AppConstants.statusPosted) {
@@ -212,11 +219,25 @@ class FirestoreService {
           'available.',
         );
       }
+      final busyId = lock?['errandId'] as String?;
+      if (busyId != null && busyId != errandId) {
+        final busy = (await tx.get(_errands.doc(busyId))).data();
+        if (busy != null &&
+            busy['runnerId'] == runnerId &&
+            AppConstants.runningStatuses.contains(busy['status'])) {
+          throw StateError(
+            'Finish or cancel ${busy['number'] ?? 'your current errand'} '
+            'before accepting another.',
+          );
+        }
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
       tx.update(ref, {
         'status': AppConstants.statusAccepted,
         'runnerId': runnerId,
-        'acceptedAt': DateTime.now().millisecondsSinceEpoch,
+        'acceptedAt': now,
       });
+      tx.set(lockRef, {'errandId': errandId, 'at': now});
     });
   }
 
@@ -387,9 +408,32 @@ class FirestoreService {
     });
   }
 
-  /// The other party approves (errand cancelled) or declines (request
-  /// cleared). The one who asked can also withdraw with [approve] false.
-  Future<void> answerCancel(String id, String uid, {required bool approve}) {
+  static const _noEscalation = {
+    'cancelEscalatedAt': null,
+    'cancelEscalation': null,
+    'cancelEscalatedBy': null,
+    'cancelAgreedBy': null,
+  };
+
+  static const _noRequest = {
+    'cancelRequestedBy': null,
+    'cancelRequestReason': '',
+    'cancelRequestedAt': null,
+  };
+
+  /// The other party approves or declines; the one who asked can withdraw
+  /// with [approve] false.
+  ///
+  /// Approving before anything was bought cancels the errand at once.
+  /// Approving after money was spent cancels the delivery too (the runner
+  /// is free at once); the expense is settled separately by USG/OSA
+  /// ([CancelAnswer.cancelledExpensePending]). Once an unanswered case is
+  /// with USG/OSA only the asker can still withdraw it.
+  Future<CancelAnswer> answerCancel(
+    String id,
+    String uid, {
+    required bool approve,
+  }) {
     return _db.runTransaction((tx) async {
       final e = await _fresh(tx, id);
       if (!e.involves(uid)) throw StateError('This is not your errand.');
@@ -402,23 +446,206 @@ class FirestoreService {
         );
       }
       if (!e.isRunning) throw _notRunning(e);
+      final ref = _errands.doc(id);
       if (!approve) {
-        tx.update(_errands.doc(id), {
-          'cancelRequestedBy': null,
-          'cancelRequestReason': '',
-          'cancelRequestedAt': null,
-        });
-        return;
+        if (e.isEscalated && by != uid) {
+          throw StateError(
+            'USG/OSA is already reviewing this request. They will decide.',
+          );
+        }
+        tx.update(ref, {..._noRequest, ..._noEscalation});
+        return by == uid ? CancelAnswer.withdrawn : CancelAnswer.declined;
       }
       if (by == uid) {
         throw StateError('The other person has to approve your request.');
       }
-      tx.update(_errands.doc(id), {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (e.purchaseRecorded) {
+        if (e.cancelEscalatedAt != null) {
+          throw StateError('USG/OSA is already reviewing this request.');
+        }
+        tx.update(ref, _agreedAfterPurchase(e, uid, now));
+        return CancelAnswer.cancelledExpensePending;
+      }
+      tx.update(ref, {
         'status': AppConstants.statusCancelled,
         'cancelReason': 'Cancelled by agreement: ${e.cancelRequestReason}',
         'cancelledBy': uid,
-        'cancelledAt': DateTime.now().millisecondsSinceEpoch,
+        'cancelledAt': now,
       });
+      return CancelAnswer.cancelled;
+    });
+  }
+
+  /// Both agreed after money was spent: the delivery is cancelled now (the
+  /// runner is free at once) and the expense waits for USG/OSA. The cost,
+  /// receipt and reason stay on the record.
+  static Map<String, dynamic> _agreedAfterPurchase(
+    ErrandModel e,
+    String uid,
+    int now,
+  ) => {
+    'status': AppConstants.statusCancelled,
+    'cancelReason': 'Cancelled by agreement: ${e.cancelRequestReason}',
+    'cancelledBy': uid,
+    'cancelledAt': now,
+    'settlementStatus': 'pending',
+    'settlementRequestedAt': now,
+  };
+
+  /// Finishes a cancellation both sides agreed to before this release
+  /// (sent to USG/OSA while still running): same result as agreeing now.
+  Future<void> finishAgreedCancel(String id, String uid) {
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (!e.isRunning) throw _notRunning(e);
+      if (!e.agreedAwaitingFinish ||
+          !{e.cancelRequestedBy, e.cancelAgreedBy}.contains(uid)) {
+        throw StateError('There is no agreed cancellation to finish.');
+      }
+      tx.update(
+        _errands.doc(id),
+        _agreedAfterPurchase(e, uid, DateTime.now().millisecondsSinceEpoch),
+      );
+    });
+  }
+
+  /// Admin records how money spent on a cancelled errand is settled
+  /// ("Requester pays ₱100 in cash"), with an audit entry in the same
+  /// write. The delivery stays cancelled; nothing is erased.
+  Future<void> settleExpense(
+    String id, {
+    required String adminId,
+    required String note,
+  }) {
+    final n = _reason(note);
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (!e.settlementPending) {
+        throw StateError(
+          e.settlementStatus == 'settled'
+              ? 'This expense was already settled.'
+              : 'There is no expense waiting to be settled.',
+        );
+      }
+      final log = _logs.doc();
+      tx.set(
+        log,
+        adminLog(
+          adminId: adminId,
+          action: 'settle_expense',
+          targetType: 'errand',
+          targetId: id,
+          reason: n,
+        ),
+      );
+      tx.update(_errands.doc(id), {
+        'settlementStatus': 'settled',
+        'settledBy': adminId,
+        'settledAt': DateTime.now().millisecondsSinceEpoch,
+        'settlementNote': n,
+        'settlementLogId': log.id,
+      });
+    });
+  }
+
+  /// Sends a cancellation request nobody answered within
+  /// [AppConstants.cancelResponseMinutes] to USG/OSA. Either side may do it;
+  /// the scheduled Netlify job does it for everyone as well.
+  Future<void> escalateCancel(String id, String uid) {
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (!e.involves(uid)) throw StateError('This is not your errand.');
+      if (!e.isRunning) throw _notRunning(e);
+      if (!e.hasCancelRequest) {
+        throw StateError('There is no cancellation request any more.');
+      }
+      if (e.cancelEscalatedAt != null) {
+        throw StateError('USG/OSA is already reviewing this request.');
+      }
+      if (!e.canEscalateCancel) {
+        throw StateError(
+          'The other side has until ${_hm(e.cancelReplyBy!)} to answer.',
+        );
+      }
+      tx.update(_errands.doc(id), {
+        'cancelEscalatedAt': DateTime.now().millisecondsSinceEpoch,
+        'cancelEscalation': 'no_response',
+        'cancelEscalatedBy': uid,
+      });
+    });
+  }
+
+  static String _hm(int ms) {
+    final t = DateTime.fromMillisecondsSinceEpoch(ms);
+    final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
+    return '$h:${t.minute.toString().padLeft(2, '0')} '
+        '${t.hour < 12 ? 'AM' : 'PM'}';
+  }
+
+  /// Admin settles a case sent to USG/OSA, with a note both students see
+  /// and an audit entry written in the same transaction:
+  ///
+  /// * `cancelled`: the errand is cancelled; the runner is free and the
+  ///   requester can repost. Settle any money spent as the note says.
+  /// * `continue`: the request is closed and the errand goes on.
+  /// * `completed`: marked completed; the requester is asked to pay.
+  ///
+  /// Nothing is deleted; receipts and costs stay on the record.
+  Future<ErrandModel> resolveCancel(
+    String id, {
+    required String adminId,
+    required String outcome,
+    required String note,
+  }) {
+    if (!const {'cancelled', 'continue', 'completed'}.contains(outcome)) {
+      throw ArgumentError.value(outcome, 'outcome');
+    }
+    final n = _reason(note);
+    return _db.runTransaction((tx) async {
+      final e = await _fresh(tx, id);
+      if (!e.isRunning) throw _notRunning(e);
+      if (!e.isEscalated) {
+        throw StateError(
+          e.hasCancelRequest
+              ? 'This request was not sent to USG/OSA. The other side can '
+                    'still answer it.'
+              : 'There is no cancellation request any more.',
+        );
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final log = _logs.doc();
+      tx.set(
+        log,
+        adminLog(
+          adminId: adminId,
+          action: 'resolve_cancel',
+          targetType: 'errand',
+          targetId: id,
+          reason: '$outcome: $n',
+        ),
+      );
+      tx.update(_errands.doc(id), {
+        'cancelResolvedBy': adminId,
+        'cancelResolvedAt': now,
+        'cancelResolution': outcome,
+        'cancelResolutionNote': n,
+        'cancelResolutionLogId': log.id,
+        ...switch (outcome) {
+          'cancelled' => {
+            'status': AppConstants.statusCancelled,
+            'cancelReason': 'Cancelled by USG/OSA: $n',
+            'cancelledBy': adminId,
+            'cancelledAt': now,
+          },
+          'completed' => {
+            'status': AppConstants.statusHandedOff,
+            'completedAt': now,
+          },
+          _ => {..._noRequest, ..._noEscalation},
+        },
+      });
+      return e;
     });
   }
 
@@ -827,11 +1054,30 @@ class FirestoreService {
     'at': DateTime.now().millisecondsSinceEpoch,
   };
 
-  Stream<List<Map<String, dynamic>>> watchAdminLogs() => _logs.snapshots().map(
-    (s) =>
-        s.docs.map((d) => {'id': d.id, ...d.data()}).toList()..sort(
-          (a, b) => ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num),
+  /// Records that an admin downloaded the errand report (it holds student
+  /// details, so every export is accountable). Best effort.
+  Future<void> logReportExport({
+    required String adminId,
+    required int rows,
+  }) async {
+    try {
+      await _logs.doc().set(
+        adminLog(
+          adminId: adminId,
+          action: 'export_errands',
+          targetType: 'report',
+          targetId: 'errands',
+          reason: '$rows errands exported as CSV',
         ),
+      );
+    } catch (_) {}
+  }
+
+  Stream<List<Map<String, dynamic>>> watchAdminLogs() => _logs.snapshots().map(
+    (s) => s.docs.map((d) => {'id': d.id, ...d.data()}).toList()
+      ..sort(
+        (a, b) => ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num),
+      ),
   );
 
   /// Shared approve / decline / remove transaction: checks the current
@@ -894,19 +1140,21 @@ class FirestoreService {
   /// Admin approves a pending request: it becomes open to runners. If the
   /// review took longer than the requested time limit, the runner gets a
   /// fresh window instead of an already-expired errand.
-  Future<ErrandModel> approveErrand(String errandId, {required String adminId}) =>
-      _review(
-        errandId,
-        adminId: adminId,
-        action: 'approve_errand',
-        from: {AppConstants.statusPendingReview},
-        update: (e, now) => {
-          'status': AppConstants.statusPosted,
-          'deadlineAt': e.deadline > now
-              ? e.deadline
-              : now + e.timeLimitMinutes * 60000,
-        },
-      );
+  Future<ErrandModel> approveErrand(
+    String errandId, {
+    required String adminId,
+  }) => _review(
+    errandId,
+    adminId: adminId,
+    action: 'approve_errand',
+    from: {AppConstants.statusPendingReview},
+    update: (e, now) => {
+      'status': AppConstants.statusPosted,
+      'deadlineAt': e.deadline > now
+          ? e.deadline
+          : now + e.timeLimitMinutes * 60000,
+    },
+  );
 
   /// Admin declines a pending request with a reason shown to the requester.
   Future<ErrandModel> declineErrand(
@@ -988,11 +1236,10 @@ class FirestoreService {
       .where('uid', isEqualTo: uid)
       .snapshots()
       .map(
-        (s) =>
-            s.docs.map((d) => d.data()).toList()..sort(
-              (a, b) =>
-                  ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num),
-            ),
+        (s) => s.docs.map((d) => d.data()).toList()
+          ..sort(
+            (a, b) => ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num),
+          ),
       );
 
   /// Admin: everyone's account activity (newest first, most recent 500).
@@ -1147,4 +1394,14 @@ class FirestoreService {
                   .add(AppConstants.breakLength)
                   .millisecondsSinceEpoch,
       });
+}
+
+/// What [FirestoreService.answerCancel] did.
+enum CancelAnswer {
+  cancelled,
+
+  /// Delivery cancelled; the money already spent waits for USG/OSA.
+  cancelledExpensePending,
+  declined,
+  withdrawn,
 }

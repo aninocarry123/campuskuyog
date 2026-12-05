@@ -5,11 +5,11 @@
 // Server-side enforcement of the same rules is covered by
 // tool/rules_test.py (Firebase Rules simulator).
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_app/models/errand_model.dart';
 import 'package:my_app/models/student_model.dart';
@@ -20,6 +20,7 @@ import 'package:my_app/screens/auth_gate.dart';
 import 'package:my_app/screens/student/settings_screens.dart';
 import 'package:my_app/screens/student/dashboard_tab.dart';
 import 'package:my_app/services/firestore_service.dart';
+import 'package:my_app/services/report_saver.dart';
 import 'package:my_app/services/social_service.dart';
 import 'package:my_app/utils/app_constants.dart';
 import 'package:my_app/utils/app_routes.dart';
@@ -439,22 +440,13 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
-    String? copied;
-    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'Clipboard.setData') {
-          copied = (call.arguments as Map)['text'] as String;
-        }
-        return null;
-      },
-    );
-    addTearDown(
-      () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
+    FirestoreService.testDb = FakeFirebaseFirestore();
+    String? saved;
+    ReportSaver.debugSave = (name, bytes) async {
+      saved = utf8.decode(bytes.sublist(3)); // after the UTF-8 BOM
+      return SavedTo.browser;
+    };
+    addTearDown(() => ReportSaver.debugSave = null);
     final now = DateTime.now().millisecondsSinceEpoch;
     ErrandModel e(String id, String status) => ErrandModel(
       id: id,
@@ -497,14 +489,15 @@ void main() {
     );
     expect(find.text('Total errands'), findsOneWidget);
     expect(find.text('50%'), findsOneWidget); // 1 of 2 completed
-    await t.tap(find.text('Copy errand report (CSV)'));
-    await t.pump();
-    final lines = copied!.trim().split('\n');
-    expect(lines.first, startsWith('number,category,status'));
+    expect(find.text('Copy errand report (CSV)'), findsNothing);
+    await t.tap(find.text('Download CSV'));
+    await t.pumpAndSettle();
+    final lines = saved!.trim().split('\r\n');
+    expect(lines.first, startsWith('Errand ID,Record ID,Title'));
     expect(lines, hasLength(3));
-    expect(lines[1], startsWith('E1001,'));
-    expect(lines[1], contains('2024000001'));
-    expect(find.textContaining('copied as CSV'), findsOneWidget);
+    expect(lines.any((l) => l.startsWith('E1001,')), isTrue);
+    expect(saved, contains('2024000001'));
+    expect(find.textContaining('2 errands exported'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 }

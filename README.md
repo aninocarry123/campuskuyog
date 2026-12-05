@@ -15,14 +15,14 @@ misuse.
 | Feature | Where |
 |---|---|
 | Registration (requires accepting the Data Privacy terms) | `screens/student/student_auth_screen.dart` |
-| Login: student ID or email, plus a separate admin login | `services/auth_service.dart`, `screens/admin/admin_access_screen.dart` |
+| Login: email and password (Student ID is for verification only), plus a separate admin login | `services/auth_service.dart`, `screens/admin/admin_access_screen.dart` |
 | Student ID verification by an admin | `screens/auth/verification_screen.dart`, admin **Verification** page |
 | Dashboard | `screens/student/dashboard_tab.dart`, `AdminDashboardPage` |
 | Profile: view, edit, photo, privacy settings | `screens/student/profile_tab.dart`, `settings_screens.dart` |
-| Errands: post, edit, cancel, delete, QR / PIN handoff | `screens/student/post_errand_screen.dart`, `screens/errands/`, `screens/qr/` |
+| Errands: post, edit, cancel, delete, QR / PIN handoff; overdue and cancellation handling with USG/OSA review | `screens/student/post_errand_screen.dart`, `screens/errands/`, `screens/qr/` |
 | Search and filtering | dashboard feed, My Errands, admin tables (`widgets/admin_table.dart`) |
 | Notifications: in-app and phone push | `services/push_service.dart`, `netlify/functions/` |
-| Reports and summaries | admin **Reports**, **Transactions**, **Analytics** and **Ratings** pages |
+| Reports and summaries | admin **Reports**, **Transactions**, **Analytics** (with **Download CSV**) and **Ratings** pages |
 | Logout | profile tab, student and admin menus |
 
 ## Security checklist
@@ -39,7 +39,7 @@ misuse.
 | 8 | Least privilege | Students see only their own data and open errands; admin tools only in the admin shell |
 | 9 | Secure handling of data | All traffic over HTTPS (Firebase); input checked in the app and again in the rules; Android cleartext traffic and app-data backup disabled |
 | 10 | Secure logout | Logout records the event, removes this device's push token, ends the session and closes every protected screen. **Automatic logout after inactivity:** 30 minutes for students, 15 for admins, including time with the app in the background (`widgets/idle_timeout.dart`) |
-| 11 | Activity logging | `activity` collection: sign-ins, sign-outs, password and profile changes; admin actions are logged too |
+| 11 | Activity logging | `activity` collection: sign-ins, sign-outs, password and profile changes; admin actions (approvals, cancellation decisions, report downloads) are logged too |
 | 12 | Review of suspicious activity | Admin **Activity Log** page flags unusual patterns (for example, many sign-ins or devices); per-student trace screen |
 | 13 | Protection against common threats | Rate limits (errand posting, PIN attempts); rules validate every write; release builds shrink and obfuscate the code (R8 + `--obfuscate`) |
 | 14 | Kept up to date | Dependencies upgraded regularly (`npm audit` in `netlify/`); see `flutter pub outdated` |
@@ -133,6 +133,80 @@ Reset emails come from `noreply@activity-57280.firebaseapp.com`. In the
 Firebase console → Project settings → General, set **Public-facing name**
 to `CampusKuyog` so the email and the reset page say CampusKuyog (it is
 shown as `%APP_NAME%` in Authentication → Templates).
+
+## Errand report (CSV)
+
+Admin → **Analytics & Reports** → **Download CSV** saves
+`campuskuyog-errands-<date>-<time>.csv`: one row per errand document in
+Firestore, every status, archived ones included (the dashboard numbers
+leave archived errands out). It is built from the live data the admin
+panel already loads (`lib/services/errand_report.dart`); nothing is
+sample or cached.
+
+* Web: a normal browser download. Android: saved straight into the
+  phone's **Downloads** folder (Android 9 and older: a "Save to" dialog).
+  iOS: a "Save to" dialog (not yet tested on an iPhone).
+* Columns: errand details, status (plus Overdue / Cancellation requested /
+  With USG/OSA flags), dates, requester and runner, locations, costs and
+  payment methods, recognition hours, cancellation and USG/OSA decisions,
+  approval review, renewals, reposts and archiving. "Last activity" is the
+  newest of the errand's own recorded times (errands keep no separate
+  "updated" time).
+* Privacy: names appear only for students who allowed sharing ("Name
+  hidden" otherwise, as in the rest of the admin panel); hand-off PINs,
+  PIN guesses and receipt photos are never exported. Every download is
+  recorded in the activity log ("Downloaded the errand report (CSV)").
+* Safe to open in Excel or Google Sheets: UTF-8 with BOM, properly quoted,
+  and text that starts like a formula (`=`, `+`, `-`, `@`) is prefixed with
+  `'` so it cannot run.
+
+## Overdue errands and cancellations
+
+An accepted errand is never cancelled automatically. The ways out:
+
+| Situation | What happens |
+|-----------|--------------|
+| Runner, nothing bought yet | **Release errand**: cancelled at once, runner is free |
+| Requester, runner 15+ min overdue, nothing bought | **Cancel overdue errand** |
+| Either side asks to cancel | The other side has **30 minutes** to approve or decline |
+| Approved, nothing bought | Cancelled at once |
+| Approved after money was spent | The delivery is cancelled at once (runner free); the expense (cost, receipt) waits for USG/OSA as a separate **settlement** |
+| No answer within 30 minutes | Sent to USG/OSA, by either student (**Send to USG/OSA**) or by the scheduled job |
+
+The scheduled Netlify job (`expire-errands`, every 10 minutes, free plan)
+also tells both students once when an errand becomes overdue, and sends
+unanswered requests to USG/OSA. Both students are notified in the app and
+by push.
+
+**One errand at a time is enforced by the server:** accepting writes the
+runner's lock (`runnerActive/{uid}`) in the same transaction, and the
+rules refuse it while the errand it points at is still running. A lock
+whose errand ended in any way (completed, cancelled, released, expired,
+deleted) never blocks, so no exit path has to clear it and a runner can
+never be left stuck by an old record.
+
+**Expense settlement:** an errand cancelled after money was spent shows
+*Expense to settle*. USG/OSA open it, check the cost and receipt, and use
+**Record settlement** ("Requester pays the runner ₱100 in cash"); it is
+logged (*Settled an errand expense*) and both students are told. The
+delivery stays cancelled. Cases agreed before this change show **Finish
+cancellation** to the two students.
+
+**USG/OSA:** the dashboard shows *Cancellations & expenses to settle*; Errands →
+*Overdue errands & cancellations* lists them (filters: Overdue, Cancel
+requests, USG/OSA review). Open one to see the reason, times, actual cost
+and receipt, then choose **Cancel errand**, **Continue errand** or **Mark
+completed (delivered)**, with a note both students see (for example how
+money already spent is settled). Each decision is written with an audit
+entry (*Activity log → Settled a cancellation request*). After a
+cancellation the runner can accept other errands and the requester can
+repost; the original errand, chat, cost and receipt stay in the history.
+
+While an unanswered request is with USG/OSA the errand is still running, so the runner cannot accept other errands until they decide; the
+asker can still withdraw the request. The 30 minutes is
+`AppConstants.cancelResponseMinutes`, `cancelTimeout()` in
+`firestore.rules` and the Netlify env var `CANCEL_RESPONSE_MINUTES`; change
+all three together.
 
 ## Deploying the backend
 

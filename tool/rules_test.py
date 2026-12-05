@@ -276,6 +276,87 @@ def cancel_request(e, by, reason='Shop closed'):
                cancelRequestedAt=NOW_MS)
 
 
+asked_clean = cancel_request(running, 'run')      # nothing bought yet
+asked_old = upd(asked, cancelRequestedAt=NOW_MS - 31 * 60000)  # no reply 31 min
+escalated = upd(asked_old, cancelEscalatedAt=NOW_MS - 60000,
+                cancelEscalation='no_response', cancelEscalatedBy='system')
+agreed_old = upd(asked, cancelEscalatedAt=NOW_MS - 60000,
+                 cancelEscalation='agreed_after_purchase', cancelEscalatedBy='req',
+                 cancelAgreedBy='req')
+NO_ESC = dict(cancelEscalatedAt=None, cancelEscalation=None,
+              cancelEscalatedBy=None, cancelAgreedBy=None)
+
+
+def agreed(e, by):
+    """Agreement after a purchase: delivery cancelled, expense pending."""
+    return upd(cancelled(e, by, 'Cancelled by agreement: ' + e['cancelRequestReason']),
+               settlementStatus='pending', settlementRequestedAt=NOW_MS)
+
+
+def escalate(e, by, kind='no_response', **extra):
+    return upd(e, cancelEscalatedAt=NOW_MS, cancelEscalation=kind,
+               cancelEscalatedBy=by, **extra)
+
+
+pending_settle = None  # set below, after agreed()
+
+
+def withdraw(e):
+    return upd(e, cancelRequestedBy=None, cancelRequestReason='',
+               cancelRequestedAt=None, **NO_ESC)
+
+
+def resolve(e, outcome, note='Receipt checked', by='admin1', **extra):
+    """What FirestoreService.resolveCancel writes (with its log entry)."""
+    d = upd(e, cancelResolvedBy=by, cancelResolvedAt=NOW_MS,
+            cancelResolution=outcome, cancelResolutionNote=note,
+            cancelResolutionLogId='log1', **extra)
+    if outcome == 'cancelled':
+        d = upd(d, status='cancelled', cancelledBy=by, cancelledAt=NOW_MS,
+                cancelReason='Cancelled by USG/OSA: ' + note)
+    elif outcome == 'completed':
+        d = upd(d, status='handed_off', completedAt=NOW_MS)
+    else:
+        d = withdraw(d)
+    return d
+
+
+def _late_fixtures():
+    global pending_settle
+    pending_settle = agreed(asked, 'req')
+
+
+def resolve_log(action='resolve_cancel', admin='admin1', target='e1'):
+    return m_get_after('adminLogs/log1', log_entry(action, admin, target))
+
+
+LOCK = {'errandId': 'e1', 'at': NOW_MS}
+
+
+def lock_after(eid):
+    return m_get_after('runnerActive/run', {'errandId': eid, 'at': NOW_MS})
+
+
+def accepted_after(eid):
+    return m_get_after(f'errands/{eid}', upd(posted, status='accepted',
+                                             runnerId='run'))
+
+
+def old_errand(status):
+    return [m_exists('errands/old'),
+            m_get('errands/old', upd(errand(status, runner='run'), id='old'))]
+
+
+def settle(e, by='admin1', note='Requester pays P110 in cash'):
+    """What FirestoreService.settleExpense writes (with its log entry)."""
+    return upd(e, settlementStatus='settled', settledBy=by, settledAt=NOW_MS,
+               settlementNote=note, settlementLogId='log2')
+
+
+def settle_log(action='settle_expense', admin='admin1'):
+    return m_get_after('adminLogs/log2', log_entry(action, admin, 'e1'))
+
+
 def renew(e, minutes=30):
     """What FirestoreService.renewErrand writes."""
     return upd(e, status='posted', timeLimitMinutes=minutes, renewedAt=NOW_MS,
@@ -290,6 +371,7 @@ awaiting = errand('awaiting_delivery', runner='run', has_receipt=True,
                   actual=100)
 handed = errand('handed_off', runner='run', has_receipt=True, actual=100)
 
+_late_fixtures()
 CASES = [
     # --- registration & verification
     case('register: new student (unsubmitted)', ALLOW, 'create',
@@ -558,10 +640,45 @@ CASES = [
          new=upd(expired, status='cancelled', cancelReason='')),
 
     # --- accepting
-    case('accept: verified runner', ALLOW, 'update', 'errands/e1', 'run',
-         resource=posted,
-         new=upd(posted, status='accepted', runnerId='run',
-                 acceptedAt=NOW_MS)),
+    case('accept: verified runner (lock written with it)', ALLOW, 'update',
+         'errands/e1', 'run', resource=posted,
+         new=upd(posted, status='accepted', runnerId='run', acceptedAt=NOW_MS),
+         mocks=[lock_after('e1')]),
+    case('accept: not without the one-errand lock', DENY, 'update',
+         'errands/e1', 'run', resource=posted,
+         new=upd(posted, status='accepted', runnerId='run', acceptedAt=NOW_MS)),
+    case('accept: lock pointing at another errand', DENY, 'update',
+         'errands/e1', 'run', resource=posted,
+         new=upd(posted, status='accepted', runnerId='run', acceptedAt=NOW_MS),
+         mocks=[lock_after('e9')]),
+
+    # --- one errand at a time (runnerActive lock)
+    case('lock: first accept creates it', ALLOW, 'create', 'runnerActive/run',
+         'run', new=LOCK, mocks=[accepted_after('e1')]),
+    case('lock: replaced when the old errand was cancelled', ALLOW, 'update',
+         'runnerActive/run', 'run', resource=upd(LOCK, errandId='old'),
+         new=LOCK, mocks=[accepted_after('e1'), *old_errand('cancelled')]),
+    case('lock: replaced when the old errand was completed', ALLOW, 'update',
+         'runnerActive/run', 'run', resource=upd(LOCK, errandId='old'),
+         new=LOCK, mocks=[accepted_after('e1'), *old_errand('handed_off')]),
+    case('lock: replaced when the old errand was deleted', ALLOW, 'update',
+         'runnerActive/run', 'run', resource=upd(LOCK, errandId='old'),
+         new=LOCK, mocks=[accepted_after('e1'), m_exists('errands/old', False)]),
+    case('lock: refused while another errand is still running', DENY,
+         'update', 'runnerActive/run', 'run', resource=upd(LOCK, errandId='old'),
+         new=LOCK, mocks=[accepted_after('e1'), *old_errand('awaiting_delivery')]),
+    case('lock: refused while one waits for USG/OSA (still running)', DENY,
+         'update', 'runnerActive/run', 'run', resource=upd(LOCK, errandId='old'),
+         new=LOCK, mocks=[accepted_after('e1'), *old_errand('in_progress')]),
+    case('lock: only for an errand this runner just accepted', DENY, 'create',
+         'runnerActive/run', 'run', new=LOCK,
+         mocks=[m_get_after('errands/e1', upd(posted, status='accepted', runnerId='sus'))]),
+    case('lock: nobody writes someone else\'s lock', DENY, 'create',
+         'runnerActive/run', 'sus', new=LOCK, mocks=[accepted_after('e1')]),
+    case('lock: runner cannot delete it to dodge the check', DENY, 'delete',
+         'runnerActive/run', 'run', resource=LOCK),
+    case('lock: other students cannot read it', DENY, 'get',
+         'runnerActive/run', 'sus', resource=LOCK),
     case('accept: already taken', DENY, 'update', 'errands/e1', 'run',
          resource=upd(posted, runnerId='someone'),
          new=upd(posted, status='accepted', runnerId='run')),
@@ -723,15 +840,71 @@ CASES = [
          'req', resource=asked, new=cancel_request(asked, 'req')),
     case('cancel request: not on an open errand', DENY, 'update', 'errands/e1',
          'req', resource=posted, new=cancel_request(posted, 'req')),
-    case('cancel request: other party approves', ALLOW, 'update', 'errands/e1',
-         'req', resource=asked,
-         new=cancelled(asked, 'req', 'Cancelled by agreement: Shop closed')),
-    case('cancel request: asker cannot approve their own', DENY, 'update',
-         'errands/e1', 'run', resource=asked,
-         new=cancelled(asked, 'run', 'Cancelled by agreement: Shop closed')),
-    case('cancel request: approval must keep the given reason', DENY,
+    case('cancel request: back-dated request time is refused', DENY,
+         'update', 'errands/e1', 'run', resource=bought,
+         new=upd(cancel_request(bought, 'run'), cancelRequestedAt=NOW_MS - 20 * 60000)),
+    case('cancel request: other party approves (nothing bought)', ALLOW,
+         'update', 'errands/e1', 'req', resource=asked_clean,
+         new=cancelled(asked_clean, 'req', 'Cancelled by agreement: Shop closed')),
+    case('cancel request: approving cannot cancel after a purchase', DENY,
          'update', 'errands/e1', 'req', resource=asked,
-         new=cancelled(asked, 'req', 'Cancelled by agreement: other')),
+         new=cancelled(asked, 'req', 'Cancelled by agreement: Shop closed')),
+    case('agreed after purchase: delivery cancelled now, expense pending',
+         ALLOW, 'update', 'errands/e1', 'req', resource=asked,
+         new=agreed(asked, 'req')),
+    case('agreed after purchase: the asker cannot agree alone', DENY,
+         'update', 'errands/e1', 'run', resource=asked, new=agreed(asked, 'run')),
+    case('agreed after purchase: settlement must be marked pending', DENY,
+         'update', 'errands/e1', 'req', resource=asked,
+         new=cancelled(asked, 'req', 'Cancelled by agreement: Shop closed')),
+    case('agreed after purchase: cannot wipe the cost or receipt', DENY,
+         'update', 'errands/e1', 'req', resource=asked,
+         new=upd(agreed(asked, 'req'), actualCost=None, hasReceipt=False)),
+    case('agreed after purchase: cannot mark the expense settled', DENY,
+         'update', 'errands/e1', 'req', resource=asked,
+         new=upd(agreed(asked, 'req'), settlementStatus='settled')),
+    case('agreed after purchase: outsider cannot', DENY, 'update',
+         'errands/e1', 'sus', resource=asked, new=agreed(asked, 'sus')),
+    case('older agreed case: the runner finishes the cancellation', ALLOW,
+         'update', 'errands/e1', 'run', resource=agreed_old,
+         new=agreed(agreed_old, 'run')),
+    case('older agreed case: the requester can too', ALLOW, 'update',
+         'errands/e1', 'req', resource=agreed_old, new=agreed(agreed_old, 'req')),
+    case('no-answer case is NOT cancelled by one side alone', DENY, 'update',
+         'errands/e1', 'run', resource=escalated, new=agreed(escalated, 'run')),
+
+    # --- expense settlement (separate from the delivery)
+    case('settle: admin records the settlement with log', ALLOW, 'update',
+         'errands/e1', 'admin1', resource=pending_settle,
+         new=settle(pending_settle), mocks=[settle_log()]),
+    case('settle: not without the audit entry', DENY, 'update', 'errands/e1',
+         'admin1', resource=pending_settle, new=settle(pending_settle)),
+    case('settle: note is required', DENY, 'update', 'errands/e1', 'admin1',
+         resource=pending_settle, new=settle(pending_settle, note=''),
+         mocks=[settle_log()]),
+    case('settle: only once', DENY, 'update', 'errands/e1', 'admin1',
+         resource=settle(pending_settle), new=settle(settle(pending_settle), note='again'),
+         mocks=[settle_log()]),
+    case('settle: cannot reopen the delivery', DENY, 'update', 'errands/e1',
+         'admin1', resource=pending_settle,
+         new=upd(settle(pending_settle), status='awaiting_delivery'),
+         mocks=[settle_log()]),
+    case('settle: students cannot', DENY, 'update', 'errands/e1', 'req',
+         resource=pending_settle, new=settle(pending_settle, by='req'),
+         mocks=[settle_log(admin='req')]),
+    case('settle: admin catch-all cannot touch settlement fields', DENY,
+         'update', 'errands/e1', 'admin1', resource=pending_settle,
+         new=upd(pending_settle, settlementStatus='settled')),
+    case('settle: cancelled errand can still be reposted', ALLOW, 'update',
+         'errands/e1', 'req', resource=pending_settle,
+         new=upd(pending_settle, repostedAs='e2')),
+    case('cancel request: asker cannot approve their own', DENY, 'update',
+         'errands/e1', 'req', resource=cancel_request(running, 'req'),
+         new=cancelled(cancel_request(running, 'req'), 'req',
+                       'Cancelled by agreement: Shop closed')),
+    case('cancel request: approval must keep the given reason', DENY,
+         'update', 'errands/e1', 'req', resource=asked_clean,
+         new=cancelled(asked_clean, 'req', 'Cancelled by agreement: other')),
     case('cancel request: other party declines', ALLOW, 'update', 'errands/e1',
          'req', resource=asked, new=upd(asked, cancelRequestedBy=None,
                                          cancelRequestReason='', cancelRequestedAt=None)),
@@ -743,9 +916,85 @@ CASES = [
          new=upd(asked, cancelRequestedBy=None, cancelRequestReason='',
                  cancelRequestedAt=None)),
     case('cancel request: approving cannot skip to completed', DENY,
-         'update', 'errands/e1', 'req', resource=asked,
-         new=upd(cancelled(asked, 'req', 'Cancelled by agreement: Shop closed'),
+         'update', 'errands/e1', 'req', resource=asked_clean,
+         new=upd(cancelled(asked_clean, 'req', 'Cancelled by agreement: Shop closed'),
                  status='handed_off')),
+
+    # --- no reply within 30 minutes: USG/OSA review
+    case('timeout: runner sends an unanswered request to USG/OSA', ALLOW,
+         'update', 'errands/e1', 'run', resource=asked_old,
+         new=escalate(asked_old, 'run')),
+    case('timeout: requester can send it too', ALLOW, 'update', 'errands/e1',
+         'req', resource=asked_old, new=escalate(asked_old, 'req')),
+    case('timeout: not before 30 minutes', DENY, 'update', 'errands/e1',
+         'run', resource=upd(asked, cancelRequestedAt=NOW_MS - 29 * 60000),
+         new=escalate(upd(asked, cancelRequestedAt=NOW_MS - 29 * 60000), 'run')),
+    case('timeout: outsider cannot escalate', DENY, 'update', 'errands/e1',
+         'sus', resource=asked_old, new=escalate(asked_old, 'sus')),
+    case('timeout: cannot escalate in someone else\'s name', DENY, 'update',
+         'errands/e1', 'run', resource=asked_old,
+         new=escalate(asked_old, 'system')),
+    case('timeout: back-dated escalation time is refused', DENY, 'update',
+         'errands/e1', 'run', resource=asked_old,
+         new=upd(escalate(asked_old, 'run'), cancelEscalatedAt=NOW_MS - 3600000)),
+    case('timeout: escalation cannot also cancel the errand', DENY, 'update',
+         'errands/e1', 'run', resource=asked_old,
+         new=upd(escalate(asked_old, 'run'), status='cancelled')),
+    case('timeout: only once', DENY, 'update', 'errands/e1', 'req',
+         resource=escalated, new=escalate(escalated, 'req')),
+    case('timeout: no request, nothing to escalate', DENY, 'update',
+         'errands/e1', 'run', resource=bought, new=escalate(bought, 'run')),
+    case('escalated: the silent side can no longer just decline', DENY,
+         'update', 'errands/e1', 'req', resource=escalated, new=withdraw(escalated)),
+    case('escalated: the asker can still withdraw', ALLOW, 'update',
+         'errands/e1', 'run', resource=escalated, new=withdraw(escalated)),
+    case('escalated: withdrawing must clear the escalation', DENY, 'update',
+         'errands/e1', 'run', resource=escalated,
+         new=upd(escalated, cancelRequestedBy=None, cancelRequestReason='',
+                 cancelRequestedAt=None)),
+    case('escalated: hand-off still works', ALLOW, 'update', 'errands/e1',
+         'run', resource=upd(escalated, actualCost=100),
+         new=confirm(upd(escalated, actualCost=100), '123456'),
+         mocks=[pin_ok, attempt(1, '123456')]),
+    case('escalated: the runner cannot release it alone', DENY, 'update',
+         'errands/e1', 'run', resource=escalated,
+         new=cancelled(escalated, 'run', 'Runner released the errand: x')),
+
+    # --- USG/OSA settles the case
+    case('admin: cancels an escalated errand (with log)', ALLOW, 'update',
+         'errands/e1', 'admin1', resource=escalated,
+         new=resolve(escalated, 'cancelled'), mocks=[resolve_log()]),
+    case('admin: lets it continue (request cleared)', ALLOW, 'update',
+         'errands/e1', 'admin1', resource=escalated,
+         new=resolve(escalated, 'continue'), mocks=[resolve_log()]),
+    case('admin: marks it completed (requester then pays)', ALLOW, 'update',
+         'errands/e1', 'admin1', resource=escalated,
+         new=resolve(escalated, 'completed'), mocks=[resolve_log()]),
+    case('admin: not without the audit entry', DENY, 'update', 'errands/e1',
+         'admin1', resource=escalated, new=resolve(escalated, 'cancelled'),
+         mocks=[resolve_log(action='approve_errand')]),
+    case('admin: audit entry must name this admin', DENY, 'update',
+         'errands/e1', 'admin1', resource=escalated,
+         new=resolve(escalated, 'cancelled'), mocks=[resolve_log(admin='x')]),
+    case('admin: note is required', DENY, 'update', 'errands/e1', 'admin1',
+         resource=escalated, new=resolve(escalated, 'cancelled', note=''),
+         mocks=[resolve_log()]),
+    case('admin: only escalated cases', DENY, 'update', 'errands/e1',
+         'admin1', resource=asked, new=resolve(asked, 'cancelled'),
+         mocks=[resolve_log()]),
+    case('admin: cannot forge escalation fields directly', DENY, 'update',
+         'errands/e1', 'admin1', resource=asked,
+         new=escalate(asked, 'system')),
+    case('admin: cannot write a resolution without the checks', DENY,
+         'update', 'errands/e1', 'admin1', resource=escalated,
+         new=upd(escalated, cancelResolution='cancelled', status='cancelled')),
+    case('student: cannot settle an escalated case', DENY, 'update',
+         'errands/e1', 'req', resource=escalated,
+         new=resolve(escalated, 'cancelled', by='req'),
+         mocks=[resolve_log(admin='req')]),
+    case('student: cannot fake escalation fields', DENY, 'update',
+         'errands/e1', 'req', resource=bought,
+         new=upd(bought, cancelEscalatedAt=NOW_MS)),
 
     case('hide: requester removes a cancelled errand from their list', ALLOW,
          'update', 'errands/e1', 'req', resource=gone,

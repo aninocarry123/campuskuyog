@@ -6,7 +6,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/push-core.test.js test/expire-core.test.js test/link-email-core.test.js"
+    "test": "node --test test/push-core.test.js test/expire-core.test.js test/overdue-core.test.js test/link-email-core.test.js"
   },
   "dependencies": {
     "firebase-admin": "^13.10.0"

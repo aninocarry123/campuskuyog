@@ -55,6 +55,35 @@ class ErrandModel {
   final String cancelRequestReason;
   final int? cancelRequestedAt;
 
+  /// A cancellation request sent to USG/OSA: when, why (`no_response`: the
+  /// other side did not answer within [AppConstants.cancelResponseMinutes];
+  /// `agreed_after_purchase`: both agreed but money was already spent) and
+  /// by whom (a participant, or `system` for the scheduled job).
+  final int? cancelEscalatedAt;
+  final String? cancelEscalation;
+  final String? cancelEscalatedBy;
+  final String? cancelAgreedBy;
+
+  /// How an admin settled the last escalated case (`cancelled`, `continue`
+  /// or `completed`), with the admin's note.
+  final String? cancelResolvedBy;
+  final int? cancelResolvedAt;
+  final String? cancelResolution;
+  final String cancelResolutionNote;
+
+  /// When the scheduled job told both sides the errand is overdue.
+  final int? overdueNotifiedAt;
+
+  /// Money spent on an errand that was cancelled by agreement is settled
+  /// separately from the delivery: `pending` until USG/OSA record how it
+  /// is settled (`settled`, with their note). The delivery itself is
+  /// already cancelled, so the runner is free meanwhile.
+  final String? settlementStatus;
+  final int? settlementRequestedAt;
+  final String? settledBy;
+  final int? settledAt;
+  final String settlementNote;
+
   /// Requester / runner who removed this finished errand from their own
   /// lists ("Archive" / "Remove from my list"). Nothing is deleted; each
   /// person can restore it.
@@ -112,6 +141,20 @@ class ErrandModel {
     this.cancelRequestedBy,
     this.cancelRequestReason = '',
     this.cancelRequestedAt,
+    this.cancelEscalatedAt,
+    this.cancelEscalation,
+    this.cancelEscalatedBy,
+    this.cancelAgreedBy,
+    this.cancelResolvedBy,
+    this.cancelResolvedAt,
+    this.cancelResolution,
+    this.cancelResolutionNote = '',
+    this.overdueNotifiedAt,
+    this.settlementStatus,
+    this.settlementRequestedAt,
+    this.settledBy,
+    this.settledAt,
+    this.settlementNote = '',
     this.hiddenBy = const [],
     this.expiredAt,
     this.renewedAt,
@@ -202,6 +245,43 @@ class ErrandModel {
       DateTime.now().millisecondsSinceEpoch >=
           deadline + AppConstants.overdueCancelGraceMinutes * 60000;
 
+  /// An unanswered cancellation request on a running errand.
+  bool get hasCancelRequest => isRunning && cancelRequestedBy != null;
+
+  /// When the other side must have answered [cancelRequestedBy]'s request.
+  int? get cancelReplyBy => cancelRequestedAt == null
+      ? null
+      : cancelRequestedAt! + AppConstants.cancelResponseMinutes * 60000;
+
+  /// The request is with USG/OSA; only an admin (or the asker withdrawing,
+  /// or a completed hand-off) ends it.
+  bool get isEscalated => hasCancelRequest && cancelEscalatedAt != null;
+
+  /// Nobody answered in time: either side may send it to USG/OSA now (the
+  /// scheduled job does it too).
+  bool get canEscalateCancel =>
+      hasCancelRequest &&
+      cancelEscalatedAt == null &&
+      cancelReplyBy != null &&
+      DateTime.now().millisecondsSinceEpoch >= cancelReplyBy!;
+
+  /// Both agreed to cancel before this release, after money was spent, and
+  /// the case went to USG/OSA while still running. Either of the two can
+  /// now finish the cancellation (the expense is settled separately).
+  bool get agreedAwaitingFinish =>
+      isEscalated && cancelEscalation == 'agreed_after_purchase';
+
+  /// Cancelled, with money spent that USG/OSA still has to settle.
+  bool get settlementPending =>
+      status == AppConstants.statusCancelled && settlementStatus == 'pending';
+
+  /// Cancelled by an admin after a review.
+  bool get cancelledByAdmin =>
+      status == AppConstants.statusCancelled &&
+      cancelResolution == 'cancelled' &&
+      cancelResolvedBy != null &&
+      cancelledBy == cancelResolvedBy;
+
   /// Final states a participant may remove from their own lists.
   bool get canHide =>
       AppConstants.finishedStatuses.contains(status) && !archived;
@@ -250,6 +330,9 @@ class ErrandModel {
     'cancelRequestReason': cancelRequestReason,
     'cancelRequestedAt': cancelRequestedAt,
     'hiddenBy': hiddenBy,
+    // Escalation / resolution / overdue-notice fields are written only by
+    // their own steps (FirestoreService and the Netlify job), like the
+    // review fields below.
     // Review fields are written only by the admin approve / decline /
     // remove actions; the rules reject a new errand that carries them.
   };
@@ -297,6 +380,20 @@ class ErrandModel {
     cancelRequestedBy: map['cancelRequestedBy'] as String?,
     cancelRequestReason: map['cancelRequestReason'] ?? '',
     cancelRequestedAt: _int(map['cancelRequestedAt']),
+    cancelEscalatedAt: _int(map['cancelEscalatedAt']),
+    cancelEscalation: map['cancelEscalation'] as String?,
+    cancelEscalatedBy: map['cancelEscalatedBy'] as String?,
+    cancelAgreedBy: map['cancelAgreedBy'] as String?,
+    cancelResolvedBy: map['cancelResolvedBy'] as String?,
+    cancelResolvedAt: _int(map['cancelResolvedAt']),
+    cancelResolution: map['cancelResolution'] as String?,
+    cancelResolutionNote: map['cancelResolutionNote'] ?? '',
+    overdueNotifiedAt: _int(map['overdueNotifiedAt']),
+    settlementStatus: map['settlementStatus'] as String?,
+    settlementRequestedAt: _int(map['settlementRequestedAt']),
+    settledBy: map['settledBy'] as String?,
+    settledAt: _int(map['settledAt']),
+    settlementNote: map['settlementNote'] ?? '',
     hiddenBy: List<String>.from(map['hiddenBy'] ?? const []),
     reviewedBy: map['reviewedBy'],
     reviewedAt: _int(map['reviewedAt']),

@@ -288,7 +288,12 @@ service cloud.firestore {
             && !changed().hasAny(['archived', 'archivedAt', 'archivedBy'])
             && !(resource.data.status in hidden())
             && !(request.resource.data.status in hidden())
-            && !changed().hasAny(['reviewedBy', 'reviewedAt', 'reviewLogId', 'reviewNote'])));
+            && !changed().hasAny(['reviewedBy', 'reviewedAt', 'reviewLogId', 'reviewNote'])
+            // cancellation reviews are settled only by resolvedCancel()
+            && !changed().hasAny(escalationFields())
+            && !changed().hasAny(resolutionFields())
+            // expense settlements only through settledExpense()
+            && !changed().hasAny(settlementFields())));
       }
 
       // Helpers for leaving an accepted errand.
@@ -313,6 +318,104 @@ service cloud.firestore {
           && validReason(request.resource.data.cancelReason);
       }
 
+      // ---- cancellation requests that need USG/OSA (see README,
+      // "Overdue errands and cancellations").
+      // How long the other side has to answer a cancellation request
+      // (AppConstants.cancelResponseMinutes, CANCEL_RESPONSE_MINUTES).
+      function cancelTimeout() { return 30 * 60000; }
+      // A client time within 2 minutes of the server clock: timeouts are
+      // measured from it, so it cannot be back-dated to skip the wait.
+      function strictNow(t) {
+        return t is int
+          && t <= request.time.toMillis() + 60000
+          && t >= request.time.toMillis() - 120000;
+      }
+      function requestFields() {
+        return ['cancelRequestedBy', 'cancelRequestReason', 'cancelRequestedAt'];
+      }
+      function escalationFields() {
+        return ['cancelEscalatedAt', 'cancelEscalation', 'cancelEscalatedBy', 'cancelAgreedBy'];
+      }
+      function resolutionFields() {
+        return ['cancelResolvedBy', 'cancelResolvedAt', 'cancelResolution',
+                'cancelResolutionNote', 'cancelResolutionLogId'];
+      }
+      function openRequest() {
+        return resource.data.status in running()
+          && resource.data.get('cancelRequestedBy', null) != null;
+      }
+      function escalated() {
+        return resource.data.get('cancelEscalatedAt', null) != null;
+      }
+      // The update sends the case to USG/OSA, by this user, now.
+      function escalatedNow(kind) {
+        return request.resource.data.cancelEscalation == kind
+          && request.resource.data.cancelEscalatedBy == request.auth.uid
+          && strictNow(request.resource.data.cancelEscalatedAt);
+      }
+      // The update leaves no escalation behind.
+      function noEscalation() {
+        return request.resource.data.get('cancelEscalatedAt', null) == null
+          && request.resource.data.get('cancelEscalation', null) == null
+          && request.resource.data.get('cancelEscalatedBy', null) == null
+          && request.resource.data.get('cancelAgreedBy', null) == null;
+      }
+      function settlementFields() {
+        return ['settlementStatus', 'settlementRequestedAt', 'settledBy', 'settledAt',
+                'settlementNote', 'settlementLogId'];
+      }
+      // An admin records how money spent on a cancelled errand is settled
+      // (who pays whom). Only the settlement fields change, once, with a
+      // note and an audit entry in the same write.
+      function settledExpense() {
+        let d = request.resource.data;
+        let log = getAfter(/databases/$(database)/documents/adminLogs/$(d.settlementLogId)).data;
+        return isAdmin()
+          && resource.data.status == 'cancelled'
+          && resource.data.get('settlementStatus', '') == 'pending'
+          && d.settlementStatus == 'settled'
+          && d.settledBy == request.auth.uid
+          && nowish(d.settledAt)
+          && validReason(d.settlementNote)
+          && changed().hasOnly(['settlementStatus', 'settledBy', 'settledAt',
+                                'settlementNote', 'settlementLogId'])
+          && log.adminId == request.auth.uid
+          && log.targetId == id
+          && log.action == 'settle_expense';
+      }
+      // An admin settles an escalated case: cancel it, let it continue or
+      // mark it completed. Always with a note and an audit entry written in
+      // the same transaction.
+      function resolvedCancel() {
+        let d = request.resource.data;
+        let log = getAfter(/databases/$(database)/documents/adminLogs/$(d.cancelResolutionLogId)).data;
+        return isAdmin()
+          && openRequest() && escalated()
+          && d.cancelResolvedBy == request.auth.uid
+          && nowish(d.cancelResolvedAt)
+          && validReason(d.cancelResolutionNote)
+          && log.adminId == request.auth.uid
+          && log.targetId == id
+          && log.action == 'resolve_cancel'
+          && (
+            (d.cancelResolution == 'cancelled'
+              && d.status == 'cancelled'
+              && d.cancelledBy == request.auth.uid
+              && nowish(d.cancelledAt)
+              && d.cancelReason == 'Cancelled by USG/OSA: ' + d.cancelResolutionNote
+              && changed().hasOnly(['status', 'cancelReason', 'cancelledBy', 'cancelledAt']
+                                    .concat(resolutionFields())))
+            || (d.cancelResolution == 'completed'
+              && d.status == 'handed_off'
+              && nowish(d.completedAt)
+              && changed().hasOnly(['status', 'completedAt'].concat(resolutionFields())))
+            || (d.cancelResolution == 'continue'
+              && d.status == resource.data.status
+              && d.get('cancelRequestedBy', null) == null && noEscalation()
+              && changed().hasOnly(requestFields().concat(escalationFields())
+                                    .concat(resolutionFields()))));
+      }
+
       allow update: if adminUpdate()
         // runner accepts an open errand (first one wins; runnerId must be
         // null) before its deadline: an expired errand cannot be accepted,
@@ -323,7 +426,12 @@ service cloud.firestore {
             && resource.data.requesterId != request.auth.uid
             && request.resource.data.status == 'accepted'
             && request.resource.data.runnerId == request.auth.uid
-            && changed().hasOnly(['status', 'runnerId', 'acceptedAt']))
+            && changed().hasOnly(['status', 'runnerId', 'acceptedAt'])
+            // one errand at a time, checked here and not only in the app:
+            // the runner's lock must point at this errand in the same write
+            // (runnerActive below refuses it while another errand of theirs
+            // is still running)
+            && getAfter(/databases/$(database)/documents/runnerActive/$(request.auth.uid)).data.errandId == id)
         // runner starts the errand
         || (signedIn()
             && resource.data.runnerId == request.auth.uid
@@ -457,28 +565,68 @@ service cloud.firestore {
             && noPurchase()
             && request.time.toMillis() >= deadlineOf(resource.data) + overdueGrace()
             && cancelledNow())
-        // either party asks to cancel (one open request at a time)
+        // either party asks to cancel (one open request at a time). The
+        // request time is checked against the server clock because the
+        // 30-minute reply window is measured from it.
         || (party()
             && resource.data.status in running()
             && resource.data.get('cancelRequestedBy', null) == null
-            && changed().hasOnly(['cancelRequestedBy', 'cancelRequestReason', 'cancelRequestedAt'])
+            && changed().hasOnly(requestFields())
             && request.resource.data.cancelRequestedBy == request.auth.uid
             && validReason(request.resource.data.cancelRequestReason)
-            && nowish(request.resource.data.cancelRequestedAt))
-        // either party clears it (the other declines, or the asker withdraws)
+            && strictNow(request.resource.data.cancelRequestedAt))
+        // the other party declines, or the asker withdraws. Once the case is
+        // with USG/OSA only the asker can still withdraw it (that also
+        // takes it off the admin queue); the other side waits for the admin.
         || (party()
-            && resource.data.status in running()
-            && resource.data.get('cancelRequestedBy', null) != null
-            && changed().hasOnly(['cancelRequestedBy', 'cancelRequestReason', 'cancelRequestedAt'])
-            && request.resource.data.cancelRequestedBy == null)
-        // the other party approves: cancelled with the requested reason
+            && openRequest()
+            && (!escalated() || resource.data.cancelRequestedBy == request.auth.uid)
+            && changed().hasOnly(requestFields().concat(escalationFields()))
+            && request.resource.data.cancelRequestedBy == null
+            && noEscalation())
+        // the other party approves before anything was bought: cancelled
+        // with the requested reason, the runner is free right away
         || (party()
-            && resource.data.status in running()
-            && resource.data.get('cancelRequestedBy', null) != null
+            && openRequest()
             && resource.data.cancelRequestedBy != request.auth.uid
+            && noPurchase()
             && cancelledNow()
             && request.resource.data.cancelReason
                  == 'Cancelled by agreement: ' + resource.data.cancelRequestReason)
+        // both agree after money was spent: the DELIVERY is cancelled now
+        // (the runner is free at once) and the expense waits for USG/OSA as
+        // a separate settlement. Cost, receipt and reason stay on the
+        // record. Also finishes a case agreed before this change
+        // (escalated as 'agreed_after_purchase'), by either of the two.
+        || (party()
+            && openRequest()
+            && !noPurchase()
+            && ((!escalated() && resource.data.cancelRequestedBy != request.auth.uid)
+                || (resource.data.get('cancelEscalation', '') == 'agreed_after_purchase'
+                    && request.auth.uid in [resource.data.cancelRequestedBy,
+                                            resource.data.get('cancelAgreedBy', '')]))
+            && request.resource.data.status == 'cancelled'
+            && changed().hasOnly(['status', 'cancelReason', 'cancelledBy', 'cancelledAt',
+                                  'settlementStatus', 'settlementRequestedAt'])
+            && request.resource.data.cancelledBy == request.auth.uid
+            && nowish(request.resource.data.cancelledAt)
+            && request.resource.data.cancelReason
+                 == 'Cancelled by agreement: ' + resource.data.cancelRequestReason
+            && request.resource.data.settlementStatus == 'pending'
+            && nowish(request.resource.data.settlementRequestedAt))
+        // an admin settles the expense of a cancelled errand
+        || settledExpense()
+        // no answer within 30 minutes: either party sends it to USG/OSA
+        // (the scheduled Netlify job does the same for everyone)
+        || (party()
+            && openRequest()
+            && !escalated()
+            && request.time.toMillis()
+                 >= resource.data.cancelRequestedAt + cancelTimeout()
+            && changed().hasOnly(['cancelEscalatedAt', 'cancelEscalation', 'cancelEscalatedBy'])
+            && escalatedNow('no_response'))
+        // an admin settles a case sent to USG/OSA
+        || resolvedCancel()
         // a participant removes a finished errand from their own lists, or
         // restores it: only their own uid is added or removed
         || (party()
@@ -552,6 +700,34 @@ service cloud.firestore {
           && request.resource.data.image.size() < 1000000;
         allow delete: if isAdmin();
       }
+    }
+
+    // A runner's current errand (doc id = runner uid), so "one errand at a
+    // time" is enforced by the server. It never goes stale: a new accept
+    // may replace it as soon as the errand it points at is no longer
+    // running (done, cancelled, released...), whatever that errand's path
+    // out was, so no exit has to remember to clear it.
+    match /runnerActive/{uid} {
+      function errandAt(eid) {
+        return get(/databases/$(database)/documents/errands/$(eid)).data;
+      }
+      function stillBusy(eid) {
+        return exists(/databases/$(database)/documents/errands/$(eid))
+          && errandAt(eid).runnerId == uid
+          && errandAt(eid).status in running();
+      }
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      function lockFor() {
+        return signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['errandId', 'at'])
+          && request.resource.data.errandId is string
+          && nowish(request.resource.data.at)
+          && getAfter(/databases/$(database)/documents/errands/$(request.resource.data.errandId)).data.runnerId == uid
+          && getAfter(/databases/$(database)/documents/errands/$(request.resource.data.errandId)).data.status == 'accepted';
+      }
+      allow create: if lockFor();
+      allow update: if lockFor() && !stillBusy(resource.data.errandId);
+      allow delete: if isAdmin();
     }
 
     match /transactions/{id} {

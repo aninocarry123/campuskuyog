@@ -1,14 +1,15 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../models/errand_model.dart';
 import '../../models/social_models.dart';
 import '../../models/student_model.dart';
 import '../../models/transaction_model.dart';
 import '../../services/auth_service.dart';
+import '../../services/errand_report.dart';
 import '../../services/firestore_service.dart';
+import '../../services/report_saver.dart';
 import '../../services/social_service.dart';
 import '../../utils/app_colors.dart';
 import '../../utils/app_constants.dart';
@@ -112,6 +113,9 @@ class AdminDashboardPage extends StatelessWidget {
     final disputes = e
         .where((x) => x.status == AppConstants.statusDisputed)
         .toList();
+    final cancelReviews = e
+        .where((x) => x.isEscalated || x.settlementPending)
+        .length;
 
     return AdminPage(
       subtitle:
@@ -211,6 +215,12 @@ class AdminDashboardPage extends StatelessWidget {
                     'Student IDs to verify',
                     pendingVerifications,
                     () => onNavigate(2),
+                  ),
+                  _QueueRow(
+                    Icons.support_agent_rounded,
+                    'Cancellations & expenses to settle',
+                    cancelReviews,
+                    () => onNavigate(3),
                   ),
                   _QueueRow(
                     Icons.gavel_rounded,
@@ -811,6 +821,8 @@ class ErrandManagementPage extends StatelessWidget {
             ],
           ),
         const SizedBox(height: 20),
+        _CancelQueue(data: data),
+        const SizedBox(height: 20),
         const SectionLabel('All errands'),
         AdminTable<ErrandModel>(
           items: list,
@@ -834,6 +846,10 @@ class ErrandManagementPage extends StatelessWidget {
             ('Completed', (e) => e.isCompleted),
             ('Cancelled', (e) => e.status == AppConstants.statusCancelled),
             ('Disputed', (e) => e.status == AppConstants.statusDisputed),
+            ('Overdue', (e) => e.isOverdue),
+            ('Cancel requests', (e) => e.hasCancelRequest),
+            ('USG/OSA review', (e) => e.isEscalated),
+            ('Expense to settle', (e) => e.settlementPending),
           ],
           onTap: (e) => openErrand(context, e.id),
           columns: const [
@@ -1016,6 +1032,190 @@ class TransactionsPage extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Running errands that need attention: cancellations sent to USG/OSA
+/// first (oldest first), then requests still waiting for an answer, then
+/// overdue errands without a request. Tap one to review and decide.
+class _CancelQueue extends StatelessWidget {
+  final AdminData data;
+  const _CancelQueue({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final live = data.errands.where((e) => !e.archived && e.isRunning);
+    int by(int? t) => t ?? 0;
+    final review = live.where((e) => e.isEscalated).toList()
+      ..sort(
+        (a, b) => by(a.cancelEscalatedAt).compareTo(by(b.cancelEscalatedAt)),
+      );
+    final asked =
+        live.where((e) => e.hasCancelRequest && !e.isEscalated).toList()..sort(
+          (a, b) => by(a.cancelRequestedAt).compareTo(by(b.cancelRequestedAt)),
+        );
+    final late = live.where((e) => e.isOverdue && !e.hasCancelRequest).toList()
+      ..sort((a, b) => a.deadline.compareTo(b.deadline));
+    final money =
+        data.errands.where((e) => !e.archived && e.settlementPending).toList()
+          ..sort(
+            (a, b) =>
+                by(a.settlementRequestedAt)
+                    .compareTo(by(b.settlementRequestedAt)),
+          );
+
+    Widget row(ErrandModel e, String note, Color color) => CardBox(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      child: ListTile(
+        leading: CategoryBadge(e.category, size: 38),
+        title: Text(
+          '${e.number} · ${e.displayTitle}',
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(
+          '$note · runner ${data.sid(e.runnerId)}'
+          '${e.actualCost == null ? '' : ' · spent ₱${e.actualCost}'}',
+        ),
+        trailing: Icon(Icons.chevron_right_rounded, color: color),
+        onTap: () => openErrand(context, e.id),
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Overdue errands & cancellations',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              ),
+            ),
+            Pill(
+              '${review.length + money.length} to settle',
+              review.isEmpty && money.isEmpty
+                  ? AppColors.success
+                  : AppColors.danger,
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'A cancellation request comes here when the other student does not '
+          'answer within ${AppConstants.cancelResponseMinutes} minutes: '
+          'cancel, continue or mark it completed. Errands cancelled after '
+          'money was spent come here too: check the cost and receipt and '
+          'record how the expense is settled.',
+          style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+        ),
+        const SizedBox(height: 12),
+        if (review.isEmpty && asked.isEmpty && late.isEmpty && money.isEmpty)
+          const CardBox(
+            child: EmptyState(
+              icon: Icons.task_alt_rounded,
+              title: 'Nothing stuck',
+              message: 'No overdue errands or cancellation requests.',
+            ),
+          ),
+        for (final e in review)
+          row(
+            e,
+            'Sent to you ${timeAgo(e.cancelEscalatedAt!)} · '
+            '${e.cancelEscalation == 'agreed_after_purchase' ? 'both agreed, money spent' : 'no answer'}',
+            AppColors.danger,
+          ),
+        for (final e in money)
+          row(
+            e,
+            'Cancelled · expense to settle since '
+            '${timeAgo(e.settlementRequestedAt ?? e.cancelledAt ?? e.createdAt)}',
+            AppColors.danger,
+          ),
+        for (final e in asked)
+          row(
+            e,
+            'Cancel request · answer due ${fmtDateTime(e.cancelReplyBy ?? e.deadline)}',
+            AppColors.warning,
+          ),
+        for (final e in late)
+          row(e, 'Overdue since ${fmtDateTime(e.deadline)}', AppColors.warning),
+      ],
+    );
+  }
+}
+
+/// Downloads every errand record as a real .csv file ([ErrandReport]).
+/// Shows progress, ignores taps while working, and logs each export.
+class DownloadCsvButton extends StatefulWidget {
+  final AdminData data;
+  const DownloadCsvButton({super.key, required this.data});
+
+  @override
+  State<DownloadCsvButton> createState() => _DownloadCsvButtonState();
+}
+
+class _DownloadCsvButtonState extends State<DownloadCsvButton> {
+  bool _busy = false;
+
+  Future<void> _download() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final d = widget.data;
+      if (d.errands.isEmpty) {
+        showMsg(context, 'There are no errands to export yet.');
+        return;
+      }
+      final report = ErrandReport(
+        errands: d.errands,
+        students: d.students,
+        tx: d.tx,
+      );
+      final name = ErrandReport.fileName(DateTime.now());
+      final where = await ReportSaver.saveCsv(name, report.toBytes());
+      if (where == SavedTo.cancelled) {
+        if (mounted) showMsg(context, 'Download cancelled.');
+        return;
+      }
+      await FirestoreService.instance.logReportExport(
+        adminId: d.adminUid,
+        rows: d.errands.length,
+      );
+      if (!mounted) return;
+      final n = d.errands.length;
+      showMsg(
+        context,
+        '$n errand${n == 1 ? '' : 's'} exported as $name.csv'
+        '${switch (where) {
+          SavedTo.downloads => ' to your Downloads folder.',
+          SavedTo.browser => '. Check your browser downloads.',
+          _ => '.',
+        }}',
+      );
+    } catch (e) {
+      if (mounted) {
+        showMsg(context, 'Could not create the report. ${errText(e)}');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+    onPressed: _busy ? null : _download,
+    icon: _busy
+        ? const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Colors.white,
+            ),
+          )
+        : const Icon(Icons.download_rounded, size: 18),
+    label: Text(_busy ? 'Preparing CSV…' : 'Download CSV'),
+  );
 }
 
 // ======================================================= reports & disputes
@@ -1514,30 +1714,6 @@ class AnalyticsPage extends StatelessWidget {
   final AdminData data;
   const AnalyticsPage({super.key, required this.data});
 
-  String _csv() {
-    final b = StringBuffer(
-      'number,category,status,requester_id,runner_id,item_cost,spend_limit,'
-      'actual_cost,reward,created_at\n',
-    );
-    for (final e in data.errands.where((e) => !e.archived)) {
-      b.writeln(
-        [
-          e.number,
-          categoryShort(e.category),
-          e.status,
-          data.sid(e.requesterId),
-          e.runnerId == null ? '' : data.sid(e.runnerId),
-          e.itemCost,
-          e.spendLimit,
-          e.actualCost ?? '',
-          e.serviceFee,
-          DateTime.fromMillisecondsSinceEpoch(e.createdAt).toIso8601String(),
-        ].join(','),
-      );
-    }
-    return b.toString();
-  }
-
   @override
   Widget build(BuildContext context) {
     final e = data.errands.where((x) => !x.archived).toList();
@@ -1579,19 +1755,7 @@ class AnalyticsPage extends StatelessWidget {
       children: [
         Align(
           alignment: Alignment.centerRight,
-          child: FilledButton.icon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: _csv()));
-              if (context.mounted) {
-                showMsg(
-                  context,
-                  'Errand report copied as CSV. Paste it into a spreadsheet.',
-                );
-              }
-            },
-            icon: const Icon(Icons.table_view_rounded, size: 18),
-            label: const Text('Copy errand report (CSV)'),
-          ),
+          child: DownloadCsvButton(data: data),
         ),
         const SizedBox(height: 16),
         ResponsiveGrid(
