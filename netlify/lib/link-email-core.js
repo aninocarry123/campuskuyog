@@ -33,6 +33,9 @@ async function handleLinkEmail(req, deps) {
     } catch (_) {
       throw new LinkError(401, 'Sign in required');
     }
+    if (deps.limit && !(await deps.limit(adminId))) {
+      throw new LinkError(429, 'Too many requests. Wait a minute and try again.');
+    }
     if (!(await deps.db.doc(`admins/${adminId}`).get()).exists) {
       throw new LinkError(403, 'Only USG / OSA admins can do this');
     }

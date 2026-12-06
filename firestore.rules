@@ -210,14 +210,14 @@ service cloud.firestore {
       allow create: if verified()
         && request.resource.data.requesterId == request.auth.uid
         && request.resource.data.status == 'pending'
-        && !request.resource.data.keys().hasAny(['reviewedBy', 'reviewedAt', 'reviewNote', 'reviewLogId'])
+        && !request.resource.data.keys().hasAny(['reviewedBy', 'reviewedAt', 'reviewNote', 'reviewLogId', 'attachmentCount'])
         && validErrand(request.resource.data)
         && postingAllowed()
         && request.resource.data.runnerId == null
         && request.resource.data.itemCost is int
         && request.resource.data.itemCost >= 0
         && request.resource.data.serviceFee is int
-        && request.resource.data.serviceFee >= 10
+        && request.resource.data.serviceFee >= 5
         && request.resource.data.serviceFee <= 500
         && request.resource.data.get('spendLimit', request.resource.data.itemCost)
              >= request.resource.data.itemCost;
@@ -687,6 +687,18 @@ service cloud.firestore {
       }
 
       // Receipt photo uploaded by the runner.
+      // Attachment records (file details only; the files themselves are in
+      // private Netlify Blobs storage). Written only by the backend after it
+      // has checked the whole file, so clients can never create, change or
+      // fake one. Readable by the requester, the errand's runner and admins.
+      match /attachments/{att} {
+        allow read: if signedIn()
+          && (errandDoc(id).requesterId == request.auth.uid
+              || errandDoc(id).runnerId == request.auth.uid
+              || isAdmin());
+        allow write: if false;
+      }
+
       match /receipt/{doc} {
         allow read: if signedIn()
           && (errandDoc(id).requesterId == request.auth.uid
@@ -828,9 +840,12 @@ service cloud.firestore {
               || isAdmin());
         allow create: if signedIn()
           && request.auth.uid in get(/databases/$(database)/documents/chats/$(cid)).data.participants
+          && request.resource.data.keys().hasOnly(['senderId', 'text', 'createdAt'])
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.text is string
-          && request.resource.data.text.size() <= 1000;
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 1000
+          && request.resource.data.createdAt is int;
         allow update: if false;
         allow delete: if isAdmin();
       }

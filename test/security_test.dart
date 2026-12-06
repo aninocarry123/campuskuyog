@@ -155,6 +155,15 @@ void main() {
       );
     });
 
+    test('server password policy failure gets the password rules message', () {
+      expect(
+        errText(
+          FirebaseAuthException(code: 'password-does-not-meet-requirements'),
+        ),
+        errText(FirebaseAuthException(code: 'weak-password')),
+      );
+    });
+
     test('our own validation messages are shown as written', () {
       expect(
         errText(StateError('You already reported this errand.')),

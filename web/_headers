@@ -1,0 +1,14 @@
+# Security headers for the hosted CampusKuyog web app (Netlify reads this
+# file from the published folder). Checked by an OWASP ZAP passive scan.
+# The policy allows only the services the app really uses:
+# Firebase (googleapis.com, gstatic.com), the CampusKuyog functions,
+# Google Fonts, and the QR reader used by browsers without a built-in one.
+# The sha256 values allow exactly the small fixed inline script and styles
+# that Flutter and Firebase add at start-up, not inline code in general.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-k9B74s4HHrP7qsWLxbghlSaym+z4iZhIgo+kxF4g9d4=' https://www.gstatic.com https://cdn.jsdelivr.net 'sha256-Yas0AkFQAXhK0Q8PeWzg6qUPAv14Vg0dO2JOrWYhgGE=' 'sha256-7tDkSCDe5DW5/kf4TTDKmkk5h7vbSL8Y4ucIvVt6Xo4=' 'sha256-HxW0iiY91amVEZ+cwq4uVyxCGyvefKeEurad8XJWxcA='; style-src 'self' 'sha256-cgINIZw4iKgU7zccO2vPeZdQJIMlKEchLZG6hpkP+8k=' 'sha256-2hxujCU6WzSO6ycZznxFKlHE++BDsDuMYXT/O0zl8rM='; img-src 'self' data: blob:; font-src 'self' https://fonts.gstatic.com; connect-src 'self' blob: data: https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://fcmregistrations.googleapis.com https://fonts.googleapis.com https://fonts.gstatic.com https://www.gstatic.com https://cdn.jsdelivr.net https://fastly.jsdelivr.net https://campuskuyog-push.netlify.app; worker-src 'self' blob:; frame-src https://activity-57280.firebaseapp.com; media-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(self), microphone=(), geolocation=()
+  Cross-Origin-Opener-Policy: same-origin

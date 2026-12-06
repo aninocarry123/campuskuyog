@@ -27,6 +27,7 @@ String errText(Object e) {
         return 'An account with this email already exists. Log in, or use '
             '"Forgot password?".';
       case 'weak-password':
+      case 'password-does-not-meet-requirements':
         return 'Password is too weak. Use 8+ characters with letters and numbers.';
       case 'requires-recent-login':
         return 'Please log out and log in again, then retry.';

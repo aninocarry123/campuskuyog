@@ -1,0 +1,42 @@
+/*
+ * The same rules Flutter injects as an inline <style> at start-up. The
+ * Content-Security-Policy (web/_headers) only allows that inline style by its
+ * exact hash; if a browser computes a different one, it is refused and the
+ * browser's own grey placeholder shows under Flutter's hint text (doubled,
+ * blurry hints). Loaded as a normal file, these always apply.
+ */
+flutter-view .flt-text-editing::placeholder,
+.flt-text-editing::placeholder {
+  opacity: 0;
+}
+
+flutter-view input::selection,
+flutter-view textarea::selection {
+  background-color: transparent;
+}
+
+flutter-view flt-semantics input,
+flutter-view flt-semantics textarea,
+flutter-view flt-semantics [contentEditable="true"] {
+  caret-color: transparent;
+}
+
+flutter-view flt-semantics input[type=range] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  position: absolute;
+  border: none;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+flutter-view flt-scene-host {
+  font: normal normal 14px sans-serif;
+}
+
+flutter-view:focus {
+  outline: rgb(0, 0, 0) none 0px;
+}

@@ -16,8 +16,9 @@ class AppConstants {
   static const String urgencyNow = 'needed_now';
   static const String urgencyVery = 'very_urgent';
 
-  // Suggested runner reward: base P10, +P5 needed now, +P10 very urgent
-  static const int baseFee = 10;
+  // Suggested runner reward: base P5, +P5 needed now, +P10 very urgent.
+  // baseFee is also the minimum reward (firestore.rules: serviceFee >= 5).
+  static const int baseFee = 5;
   static const int feeNeededNow = 5;
   static const int feeVeryUrgent = 10;
   static const int maxReward = 500;
@@ -179,6 +180,12 @@ class AppConstants {
   /// account a login email (netlify/functions/link-email.js).
   static const String linkEmailEndpoint =
       'https://campuskuyog-push.netlify.app/.netlify/functions/link-email';
+
+  /// Netlify Function that stores and serves errand attachments (Word,
+  /// PDF, images) in private Netlify Blobs storage
+  /// (netlify/functions/attachments.js).
+  static const String attachmentsEndpoint =
+      'https://campuskuyog-push.netlify.app/.netlify/functions/attachments';
 
   /// QR payload prefix: `ck:errandId:pin`
   static const String qrPrefix = 'ck';

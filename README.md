@@ -22,6 +22,7 @@ misuse.
 | Errands: post, edit, cancel, delete, QR / PIN handoff; overdue and cancellation handling with USG/OSA review | `screens/student/post_errand_screen.dart`, `screens/errands/`, `screens/qr/` |
 | Search and filtering | dashboard feed, My Errands, admin tables (`widgets/admin_table.dart`) |
 | Notifications: in-app and phone push | `services/push_service.dart`, `netlify/functions/` |
+| Document attachments (Word, PDF, images) for printing and document errands | `services/attachment_service.dart`, `screens/errands/attachment_widgets.dart`, `netlify/functions/attachments.mjs` |
 | Reports and summaries | admin **Reports**, **Transactions**, **Analytics** (with **Download CSV**) and **Ratings** pages |
 | Logout | profile tab, student and admin menus |
 
@@ -208,6 +209,41 @@ asker can still withdraw the request. The 30 minutes is
 `firestore.rules` and the Netlify env var `CANCEL_RESPONSE_MINUTES`; change
 all three together.
 
+## Errand attachments (Word, PDF, images)
+
+Printing / Photocopy and Document drop-off errands can carry files: the
+requester attaches them on **Post new errand** (or later on the errand page),
+and the runner who accepts downloads the original file to print it.
+
+- Formats: `.docx`, `.doc`, `.pdf`, `.jpg`, `.jpeg`, `.png`. Macro-enabled
+  Word files (`.docm`, or a `.docx`/`.doc` that contains macros) and every
+  other type are refused. Canteen orders take no files.
+- Limits (server-enforced, `netlify/lib/attachments-core.js` `LIMITS`):
+  10 MB per file, 5 files per errand, 25 MB per errand.
+- Storage: **Netlify Blobs** (store `attachments` on the `campuskuyog-push`
+  site, included in the free plan). The Firebase project stays on Spark, so
+  there is no Cloud Storage bucket, and file contents never go into
+  Firestore. Nothing is served from a public URL.
+- Access: every call to `/.netlify/functions/attachments` carries the
+  user's Firebase ID token; the uid comes from the verified token and the
+  role is read from Firestore each time. Only the requester uploads or
+  removes (until the runner starts); the requester, the runner while the
+  errand is running, and USG/OSA admins download.
+- Upload: the app sends the file in 2 MB parts with its SHA-256. On
+  `finish` the server reads every part back and checks the size, the hash
+  and the real contents (PDF/PNG/JPEG signatures, Word ZIP/OLE structure,
+  no macros) before writing `errands/{id}/attachments/{attId}` and the
+  errand's `attachmentCount`. Unfinished uploads live only in the
+  backend-only `attachmentUploads` collection; they are removed on failure
+  and swept after an hour by the scheduled `expire-errands` function.
+- Download: the app checks the size and SHA-256 of what it received, then
+  saves the original file under its own name: a browser download on the
+  web, the Downloads folder on Android (system "Save to" dialog on Android 9
+  and older and on iOS). There is no in-app Word or PDF preview; images
+  show a thumbnail before upload.
+- Firestore rules: attachment records are readable by the requester, the
+  errand's runner and admins, and writable by no client.
+
 ## Deploying the backend
 
 ```bash
@@ -218,7 +254,7 @@ firebase deploy --only functions
 ## Phone push notifications (Netlify)
 
 The project stays on the free Spark plan, so pushes are sent by a Netlify
-Function (`netlify/functions/send-push.js`) instead of Cloud Functions.
+Function (`netlify/functions/send-push.mjs`) instead of Cloud Functions.
 
 1. The app saves a chat message (or an in-app notification) in Firestore.
 2. Only after the save succeeds, it calls the function with the record's id
@@ -257,6 +293,44 @@ one and replace the three variables.
 
 Tests: `cd netlify && npm test`. Uses firebase-admin 13: version 14 pulls in an
 ESM-only `jose` that Netlify's function runtime cannot load.
+
+## Web app hosting and security headers
+
+The web build is hosted free on Netlify at
+`https://campuskuyog-app.netlify.app` (site `campuskuyog-app`, separate from
+the functions site):
+
+```bash
+flutter build web --release --no-web-resources-cdn
+netlify deploy --prod --no-build --dir build/web --site campuskuyog-app
+```
+
+- `web/_headers` (copied into `build/web` by the build) sets the
+  Content-Security-Policy, X-Frame-Options, nosniff, Referrer-Policy and
+  Permissions-Policy (camera allowed for QR scanning only). The policy lists
+  only the services the app uses. The `sha256-…` values allow exactly the
+  small fixed inline script and styles Flutter and Firebase add at start-up;
+  after upgrading Flutter or Firebase, load the app, check the browser
+  console for "Content Security Policy" errors and add any new hash.
+- `web/flutter-fixes.css` repeats the small style rules Flutter adds inline
+  (for example hiding the browser's own placeholder under Flutter's hint
+  text). If a browser refuses the inline copy, this file still applies, so
+  hints never show twice.
+- `--no-web-resources-cdn` serves the graphics engine from the site itself
+  instead of Google's CDN.
+- The site's Netlify login protection must be **off** so anyone can open it.
+- The functions only answer browsers on this address and on localhost
+  (`netlify/lib/cors.js`). If the web app moves, add the new address there
+  and redeploy the functions. The Android app is not affected.
+
+## Request limits
+
+The functions limit how often one signed-in user may call them
+(`netlify/lib/rate-limit.js`, counters in Netlify Blobs store `ratelimit`):
+attachments 120 a minute and 1,200 an hour, push 30 a minute and 300 an
+hour, admin email linking 20 a minute. Over the limit the answer is
+`429 Too many requests`. The scheduled `expire-errands` job deletes old
+counters.
 
 ## Backup and recovery
 

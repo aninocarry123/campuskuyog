@@ -188,19 +188,21 @@ Future<void> showAvatarOptions(
     return;
   }
 
-  String? edited;
+  // Explicit start value (see HandoffScanner._verify: release web builds
+  // can read an unassigned nullable local back as a stray value).
+  var edited = '';
   try {
     final source = await ImageService.instance.pickAvatarSource(
       camera: choice == 'camera',
     );
     if (source == null || !context.mounted) return;
     // Let the user zoom / reposition and preview before anything is saved.
-    edited = await showAvatarEditor(context, source);
+    edited = await showAvatarEditor(context, source) ?? '';
   } catch (e) {
     if (context.mounted) showMsg(context, errText(e));
     return;
   }
-  if (edited == null || !context.mounted) return;
+  if (edited.isEmpty || !context.mounted) return;
   try {
     await FirestoreService.instance.setAvatar(uid, edited);
     if (context.mounted) showMsg(context, 'Profile photo updated.');

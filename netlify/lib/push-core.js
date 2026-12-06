@@ -202,6 +202,9 @@ async function handlePush(req, deps) {
     } catch (_) {
       throw new PushError(401, 'Sign in required');
     }
+    if (deps.limit && !(await deps.limit(uid))) {
+      throw new PushError(429, 'Too many requests. Wait a minute and try again.');
+    }
     const body = req.body || {};
     let result;
     if (body.kind === 'message') {

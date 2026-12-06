@@ -302,7 +302,7 @@ void main() {
       expect(find.text('Checking code…'), findsOne);
       done.complete();
       await t.pumpAndSettle();
-      expect(find.text('Hand-off confirmed'), findsOne);
+      expect(find.text('QR code verified'), findsOne);
     });
 
     testWidgets('foreign and other-errand codes are rejected locally', (
@@ -371,6 +371,37 @@ void main() {
       await t.enterText(find.byType(TextField), s);
       await t.pump();
     }
+
+    testWidgets('success is shown even though the completed errand leaves '
+        'the list at once (live Scan tab behaviour)', (t) async {
+      await phone(t);
+      final list = ValueNotifier<List<ErrandModel>>([_errand()]);
+      final cam = FakeCam(log, 'a');
+      await t.pumpWidget(
+        app(
+          ValueListenableBuilder<List<ErrandModel>>(
+            valueListenable: list,
+            builder: (_, c, _) => scanner(
+              cam,
+              candidates: c,
+              // Firestore shows the completed errand locally before the
+              // write call returns: the list empties first.
+              verify: (_, _) async {
+                list.value = [];
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      await enter(t, '123456');
+      await t.ensureVisible(find.text('Confirm PIN'));
+      await t.tap(find.text('Confirm PIN'));
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pumpAndSettle();
+      expect(find.text('PIN verified'), findsOne);
+    });
 
     testWidgets('empty and incomplete PINs are not sent', (t) async {
       await phone(t);
@@ -463,7 +494,7 @@ void main() {
 
       done.complete();
       await t.pumpAndSettle();
-      expect(find.text('Hand-off confirmed'), findsOne);
+      expect(find.text('PIN verified'), findsOne);
       await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(closed, isTrue);

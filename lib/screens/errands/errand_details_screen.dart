@@ -18,6 +18,7 @@ import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/errand_widgets.dart';
 import '../inbox/chat_screen.dart';
+import 'attachment_widgets.dart';
 import 'errand_exit_cards.dart';
 import 'expired_errand_card.dart';
 import '../qr/handoff.dart';
@@ -74,9 +75,21 @@ class _Details extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The errand's documents (e.g. the file to print).
+    final Widget files = _isRequester || _isRunner || uid.isEmpty
+        ? ErrandAttachmentsCard(errand: errand, viewerUid: uid)
+        : StreamBuilder<bool>(
+            stream: AuthService.instance.watchIsAdmin(uid),
+            builder: (_, s) => ErrandAttachmentsCard(
+              errand: errand,
+              viewerUid: uid,
+              isAdmin: s.data == true,
+            ),
+          );
     final info = <Widget>[
       _HeaderCard(errand: errand, roleLabel: _roleLabel),
       _InfoCard(errand: errand),
+      files,
       if (errand.hasReceipt)
         _isRequester || _isRunner
             ? _ReceiptCard(errandId: errand.id)
@@ -99,7 +112,15 @@ class _Details extends StatelessWidget {
         if (size == ScreenSize.mobile) {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: [info.first, ...actions, ...info.skip(1)],
+            // On phones the documents come right after the header, so a
+            // runner finds the file to print without scrolling past
+            // every action.
+            children: [
+              info.first,
+              files,
+              ...actions,
+              ...info.skip(1).where((w) => !identical(w, files)),
+            ],
           );
         }
         return SingleChildScrollView(
@@ -241,7 +262,9 @@ class _Details extends StatelessWidget {
           child: ListTile(
             leading: const Icon(Icons.flag_outlined, color: AppColors.danger),
             title: const Text('Report this errand'),
-            subtitle: const Text('Fake, misleading or suspicious? Tell USG/OSA.'),
+            subtitle: const Text(
+              'Fake, misleading or suspicious? Tell USG/OSA.',
+            ),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => openReportErrand(context, e),
           ),

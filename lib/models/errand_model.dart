@@ -94,6 +94,10 @@ class ErrandModel {
   final int? renewedAt;
   final int renewCount;
 
+  /// Verified files attached (set only by the attachments backend; the
+  /// files themselves are private, see AttachmentService).
+  final int attachmentCount;
+
   /// Id of the new errand this expired one was reposted as.
   final String? repostedAs;
 
@@ -159,6 +163,7 @@ class ErrandModel {
     this.expiredAt,
     this.renewedAt,
     this.renewCount = 0,
+    this.attachmentCount = 0,
     this.repostedAs,
     this.reviewedBy,
     this.reviewedAt,
@@ -373,6 +378,7 @@ class ErrandModel {
     expiredAt: _int(map['expiredAt']),
     renewedAt: _int(map['renewedAt']),
     renewCount: (map['renewCount'] ?? 0).toInt(),
+    attachmentCount: (map['attachmentCount'] as num?)?.toInt() ?? 0,
     repostedAs: map['repostedAs'] as String?,
     cancelReason: map['cancelReason'] ?? '',
     cancelledBy: map['cancelledBy'] as String?,

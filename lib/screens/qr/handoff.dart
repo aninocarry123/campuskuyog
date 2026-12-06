@@ -373,6 +373,9 @@ class _HandoffScannerState extends State<HandoffScanner>
       widget.controller ??
       MobileScannerController(
         autoStart: false, // started and stopped by _syncCamera
+        // The back camera faces the requester's phone; on a laptop with one
+        // camera the browser uses whichever exists.
+        facing: CameraFacing.back,
         formats: const [BarcodeFormat.qrCode],
         // Repeats are filtered here instead (see _onDetect), so the same
         // code can be scanned again after "Scan again".
@@ -632,17 +635,26 @@ class _HandoffScannerState extends State<HandoffScanner>
   }) async {
     if (_busy) return;
     FocusScope.of(context).unfocus();
+    // Once the server completes the errand, the list of errands awaiting
+    // hand-off updates and this scanner leaves the screen. The navigator
+    // stays, so the confirmation is shown through it.
+    final nav = Navigator.of(context);
     setState(() {
       _busy = true;
       _busySource = source;
       _qrMessage = null;
       _pinError = null;
     });
-    String? failure;
+    // Success is set only after the server accepted the code. (A plain
+    // `String? failure;` read back as a stray value in release web builds,
+    // so every variable here starts with an explicit value.)
+    var verified = false;
+    var failure = '';
     try {
       final verify =
           widget.verify ?? (e, p) => _firestoreVerify(e, widget.runnerUid, p);
       await verify(errand, pin).timeout(_timeout);
+      verified = true;
     } on TimeoutException {
       failure =
           'Could not reach the server. Check your connection. If the errand '
@@ -651,31 +663,38 @@ class _HandoffScannerState extends State<HandoffScanner>
       failure = errText(e);
       if (raw != null) _rejected.add(raw);
     }
-    if (!mounted) return;
-    if (failure != null) {
-      setState(() {
-        _busy = false;
-        _busySource = null;
-        if (source == _Source.qr) {
-          _qrMessage = failure;
-          _qrPaused = true;
-        } else {
-          _pinError = failure;
+    if (verified) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busySource = null;
           _pin.clear();
-        }
-      });
+        });
+      }
+      final ctx = nav.context;
+      if (ctx.mounted) await _showSuccess(ctx, errand, source);
+      if (mounted) widget.onDone?.call();
       return;
     }
+    if (!mounted) return;
     setState(() {
       _busy = false;
       _busySource = null;
-      _pin.clear();
+      if (source == _Source.qr) {
+        _qrMessage = failure;
+        _qrPaused = true;
+      } else {
+        _pinError = failure;
+        _pin.clear();
+      }
     });
-    await _showSuccess(errand);
-    widget.onDone?.call();
   }
 
-  Future<void> _showSuccess(ErrandModel errand) => showDialog<void>(
+  static Future<void> _showSuccess(
+    BuildContext context,
+    ErrandModel errand,
+    _Source source,
+  ) => showDialog<void>(
     context: context,
     builder: (c) => AlertDialog(
       icon: const Icon(
@@ -683,12 +702,12 @@ class _HandoffScannerState extends State<HandoffScanner>
         color: AppColors.success,
         size: 56,
       ),
-      title: const Text(
-        'Hand-off confirmed',
-        style: TextStyle(fontWeight: FontWeight.w800),
+      title: Text(
+        source == _Source.qr ? 'QR code verified' : 'PIN verified',
+        style: const TextStyle(fontWeight: FontWeight.w800),
       ),
       content: Text(
-        '${errand.number} was confirmed at '
+        'Hand-off confirmed. ${errand.number} was completed at '
         '${fmtTime(DateTime.now().millisecondsSinceEpoch)}. '
         'The requester will now settle payment.',
         textAlign: TextAlign.center,
@@ -750,15 +769,49 @@ class _HandoffScannerState extends State<HandoffScanner>
             );
           },
         ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton.icon(
-            onPressed: _busySource == _Source.qr ? null : _toggleCamera,
-            icon: Icon(
-              _camOn ? Icons.videocam_off_outlined : Icons.videocam_outlined,
-            ),
-            label: Text(_camOn ? 'Turn camera off' : 'Turn camera on'),
-          ),
+        ValueListenableBuilder<MobileScannerState>(
+          valueListenable: _cam,
+          builder: (context, state, _) {
+            final running = _camOn && state.isRunning;
+            final torch = running && state.torchState != TorchState.unavailable;
+            final canSwitch = running && (state.availableCameras ?? 0) > 1;
+            return Row(
+              children: [
+                if (torch)
+                  IconButton(
+                    tooltip: state.torchState == TorchState.on
+                        ? 'Turn flashlight off'
+                        : 'Turn flashlight on',
+                    onPressed: () => _cam.toggleTorch(),
+                    icon: Icon(
+                      state.torchState == TorchState.on
+                          ? Icons.flash_on_rounded
+                          : Icons.flash_off_rounded,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                if (canSwitch)
+                  IconButton(
+                    tooltip: 'Switch camera',
+                    onPressed: () => _cam.switchCamera(),
+                    icon: const Icon(
+                      Icons.cameraswitch_outlined,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: _busySource == _Source.qr ? null : _toggleCamera,
+                  icon: Icon(
+                    _camOn
+                        ? Icons.videocam_off_outlined
+                        : Icons.videocam_outlined,
+                  ),
+                  label: Text(_camOn ? 'Turn camera off' : 'Turn camera on'),
+                ),
+              ],
+            );
+          },
         ),
         if (_qrMessage != null)
           InfoBox(

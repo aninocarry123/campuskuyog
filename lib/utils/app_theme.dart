@@ -62,7 +62,9 @@ class AppTheme {
           horizontal: 16,
           vertical: 15,
         ),
-        hintStyle: const TextStyle(color: Color(0xFF9AA8A6)),
+        // Readable hint grey (about 4.5:1 contrast on white and on the
+        // field background), still lighter than typed text.
+        hintStyle: const TextStyle(color: Color(0xFF62716F)),
         border: border(AppColors.border),
         enabledBorder: border(AppColors.border),
         focusedBorder: border(AppColors.primary, 1.8),

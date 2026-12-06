@@ -337,6 +337,31 @@ void main() {
       expect((await get('e1')).runnerId, 'run');
     });
 
+    test('accept with a time limit: normal accept goes through', () async {
+      await open('e1');
+      await fs.acceptErrandOrTimeout('e1', 'run');
+      expect((await get('e1')).runnerId, 'run');
+      expect(
+        (await db.collection('runnerActive').doc('run').get())
+            .data()?['errandId'],
+        'e1',
+      );
+    });
+
+    test('time limit hit: the server state decides, never a spinner', () async {
+      await open('e1');
+      // Zero wait: whether or not the limit fires first, the errand ends up
+      // accepted and the call reports success.
+      await fs.acceptErrandOrTimeout('e1', 'run', wait: Duration.zero);
+      expect((await get('e1')).runnerId, 'run');
+      // Someone else already has it: a clear error, not a hang.
+      await expectLater(
+        fs.acceptErrandOrTimeout('e1', 'run2', wait: Duration.zero),
+        throwsStateError,
+      );
+      expect((await get('e1')).runnerId, 'run');
+    });
+
     test('a double tap does not accept twice', () async {
       await open('e1');
       await fs.acceptErrand('e1', 'run');

@@ -11,3 +11,15 @@
 # Expire open errands nobody accepted before their deadline (free plan OK).
 [functions."expire-errands"]
   schedule = "*/10 * * * *"
+
+# Security headers for the static page (checked by an OWASP ZAP passive scan).
+# Function responses set the same headers in their own code.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    Cross-Origin-Opener-Policy = "same-origin"

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -19,6 +20,9 @@ class FirestoreService {
   static FirebaseFirestore? testDb;
 
   FirebaseFirestore get _db => testDb ?? FirebaseFirestore.instance;
+
+  /// The database in use (the test fake in tests).
+  FirebaseFirestore get db => _db;
 
   CollectionReference<Map<String, dynamic>> get _students =>
       _db.collection('students');
@@ -200,8 +204,10 @@ class FirestoreService {
     final ref = _errands.doc(errandId);
     final lockRef = _db.collection('runnerActive').doc(runnerId);
     return _db.runTransaction((tx) async {
-      final data = (await tx.get(ref)).data();
-      final lock = (await tx.get(lockRef)).data();
+      // Both reads go out together: one round trip instead of two.
+      final reads = await Future.wait([tx.get(ref), tx.get(lockRef)]);
+      final data = reads[0].data();
+      final lock = reads[1].data();
       if (data == null ||
           data['runnerId'] != null ||
           data['status'] != AppConstants.statusPosted) {
@@ -239,6 +245,42 @@ class FirestoreService {
       });
       tx.set(lockRef, {'errandId': errandId, 'at': now});
     });
+  }
+
+  /// How long the app waits for an accept before checking what happened.
+  static const acceptWait = Duration(seconds: 20);
+
+  /// [acceptErrand] with a time limit, so a slow or dropped connection never
+  /// leaves the runner on a spinner. When the limit is hit the errand is read
+  /// from the server: if it is already ours the accept went through,
+  /// otherwise the runner is told plainly that nothing was accepted yet.
+  Future<void> acceptErrandOrTimeout(
+    String errandId,
+    String runnerId, {
+    Duration wait = acceptWait,
+  }) async {
+    try {
+      await acceptErrand(errandId, runnerId).timeout(wait);
+    } on TimeoutException {
+      Map<String, dynamic>? now;
+      try {
+        now =
+            (await _errands
+                    .doc(errandId)
+                    .get(const GetOptions(source: Source.server))
+                    .timeout(const Duration(seconds: 10)))
+                .data();
+      } catch (_) {}
+      if (now != null &&
+          now['runnerId'] == runnerId &&
+          now['status'] == AppConstants.statusAccepted) {
+        return;
+      }
+      throw StateError(
+        'The connection is too slow right now, so the errand was not '
+        'accepted yet. Check your internet and try again.',
+      );
+    }
   }
 
   Future<void> startErrand(String errandId) => _errands.doc(errandId).update({

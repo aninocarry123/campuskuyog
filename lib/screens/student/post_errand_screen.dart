@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/errand_model.dart';
 import '../../models/student_model.dart';
+import '../../services/attachment_service.dart';
 import '../../services/firestore_service.dart';
 import '../../utils/app_colors.dart';
 import '../../utils/app_constants.dart';
@@ -10,6 +11,7 @@ import '../../utils/ui.dart';
 import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/errand_widgets.dart';
+import '../errands/attachment_widgets.dart';
 import '../errands/errand_actions.dart';
 
 class PostErrandScreen extends StatefulWidget {
@@ -34,6 +36,12 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
   final _reward = TextEditingController(text: '${AppConstants.baseFee}');
   final _notes = TextEditingController();
   String _category = AppConstants.catFood;
+
+  /// Files picked for a printing / document errand, uploaded after the
+  /// errand is created.
+  List<PickedAttachment> _files = [];
+  List<PickedAttachment> get _toUpload =>
+      AttachmentRules.allowedFor(_category) ? _files : const [];
   String _urgency = AppConstants.urgencyWait;
   int _minutes = 30;
   DateTime? _customDeadline;
@@ -156,7 +164,8 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       title: 'Publish this errand?',
       message:
           'Runners nearby will see it right away. You pay after hand-off: '
-          'up to ₱${e.spendLimit} for items + ₱${e.serviceFee} reward.',
+          'up to ₱${e.spendLimit} for items + ₱${e.serviceFee} reward.'
+          '${_toUpload.isEmpty ? '' : ' ${_toUpload.length} file${_toUpload.length == 1 ? '' : 's'} will be uploaded.'}',
       confirm: 'Publish',
       body: ErrandCard(errand: e),
     );
@@ -187,10 +196,23 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
             .catchError((Object _) {});
       }
       if (!mounted) return;
+      // The errand exists now; files go up separately, so a failed upload
+      // can be retried without ever creating a second errand.
+      final files = _toUpload;
+      var uploaded = 0;
+      if (files.isNotEmpty) {
+        uploaded = await showUploadDialog(context, created.id, files);
+        if (!mounted) return;
+      }
       showMsg(
         context,
-        'Your errand request has been submitted and is waiting for admin '
-        'approval.',
+        uploaded < files.length
+            ? 'Your errand was submitted, but ${files.length - uploaded} '
+                  'file${files.length - uploaded == 1 ? '' : 's'} did not '
+                  'upload. Add ${files.length - uploaded == 1 ? 'it' : 'them'} '
+                  'from the errand page.'
+            : 'Your errand request has been submitted and is waiting for admin '
+                  'approval.${files.isEmpty ? '' : ' ${files.length} file${files.length == 1 ? '' : 's'} attached.'}',
       );
       Navigator.pop(context);
       openErrand(context, created.id);
@@ -278,6 +300,8 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       onTap: () => setState(() {
         _category = c;
         if (c == AppConstants.catDocs) _receipt = false;
+        // Canteen orders take no files.
+        if (!AttachmentRules.allowedFor(c)) _files = [];
       }),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
@@ -349,6 +373,12 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
         maxLength: 400,
         validator: requiredField,
       ),
+      if (AttachmentRules.allowedFor(_category))
+        AttachmentPickerSection(
+          category: _category,
+          files: _files,
+          onChanged: (f) => setState(() => _files = f),
+        ),
     ]),
     _section('Where?', [
       _field(

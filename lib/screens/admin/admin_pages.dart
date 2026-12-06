@@ -2025,7 +2025,7 @@ class SystemSettingsPage extends StatelessWidget {
             SizedBox(height: 8),
             KeyValueRow('New errands', 'Need admin approval'),
             KeyValueRow('Hand-off code validity', '10 minutes, single use'),
-            KeyValueRow('Minimum / maximum reward', '₱10 / ₱500'),
+            KeyValueRow('Minimum / maximum reward', '₱5 / ₱500'),
             KeyValueRow('Points per recognition hour', '100'),
             KeyValueRow('Starting points', '500'),
             KeyValueRow('Only verified students may', 'post & accept'),

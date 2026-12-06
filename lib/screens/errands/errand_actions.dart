@@ -56,7 +56,7 @@ Future<bool> acceptWithConfirm(
   );
   if (!ok || !context.mounted) return false;
   try {
-    await FirestoreService.instance.acceptErrand(e.id, runner.uid);
+    await FirestoreService.instance.acceptErrandOrTimeout(e.id, runner.uid);
     final accepted = ErrandModel.fromMap({
       ...e.toMap(),
       'runnerId': runner.uid,
