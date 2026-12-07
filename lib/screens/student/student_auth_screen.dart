@@ -156,8 +156,8 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
     const SizedBox(height: 8),
     Center(
       child: TextButton(
-        onPressed: () => Navigator.pushNamed(context, AppRoutes.linkEmail),
-        child: const Text('Registered with only a Student ID?'),
+        onPressed: () => setState(() => _tab = 1),
+        child: const Text('New here? Create a student account'),
       ),
     ),
   ];

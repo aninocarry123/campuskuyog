@@ -12,7 +12,7 @@ work.
 | App | CampusKuyog (Flutter) |
 | Build file | `app-release.apk` (from `build/app/outputs/flutter-apk/`) |
 | Version | 1.0.0 (build 1) |
-| Build date | 6 December 2026, 19:55 (release, 75.5 MB) |
+| Build date | 7 December 2026, 14:26 (release, 75.8 MB; email-only login, admin invitations) |
 | Backend | Firebase project `activity-57280` (Spark), Netlify functions `campuskuyog-push` |
 | Test device 1 (requester) | realme RMX2001 (realme 6), Android 11 (API 30), 8 GB RAM. APK installed by USB 6 Dec 2026 20:22; app opened to the welcome screen |
 | Test device 2 (runner) | Second phone, or the web app at `https://campuskuyog-app.netlify.app`: ____________ |
@@ -44,8 +44,8 @@ Find the phone details in **Settings > About phone**.
 | MT-07 | Admin approval | Admin approves the new student (web app) | Student can now use the app; ID shows "ID Verified" | | |
 | MT-08 | Login | Log in with correct email and password | Opens the student dashboard | | |
 | MT-09 | Login (invalid) | Log in with a wrong password | Refused: "Incorrect ID/email or password." | | |
-| MT-10 | Login (invalid) | Type a Student ID instead of an email | Refused: "Enter a valid email address" | | |
-| MT-11 | Forgot password | Request a reset link for your email, open it, set a new password | Email arrives; new password works; old one does not | | |
+| MT-10 | Login (invalid) | Type a Student ID instead of an email | Refused: "Enter a valid email address". The login screen has no "Registered with only a Student ID?" link | | |
+| MT-11 | Forgot password | Request a reset link for your email, open the link in the email, set a new password | Email arrives (check Spam); the link opens the CampusKuyog "Choose a new password" page in the browser; "Password updated"; new password works in the app, old one does not | | |
 | MT-12 | Post errand | Post a canteen errand with title, pickup, drop-off, item cost, default reward | Confirm dialog shows the amount and "₱5 reward"; errand saved as waiting for approval | | |
 | MT-13 | Post errand (invalid) | Title with only 2 letters | Refused: "Give a short, clear title" | | |
 | MT-14 | Post errand (invalid) | Reward below ₱5 or above ₱500 | Refused (minimum ₱5, maximum ₱500) | | |

@@ -68,7 +68,7 @@ void main() {
       await _type(t, 'Email address', '2024123456');
       await t.tap(find.text('Send reset link'));
       await t.pump();
-      expect(find.text('Enter an email address, not a Student ID'), findsOne);
+      expect(find.text('Enter a valid email address'), findsOne);
       expect(sent, 0);
     });
 
@@ -129,11 +129,6 @@ void main() {
       expect(find.textContaining('Too many attempts'), findsOne);
       expect(find.text('Check your email'), findsNothing);
     });
-
-    testWidgets('explains recovery for Student ID-only accounts', (t) async {
-      await _pump(t, ForgotPasswordScreen(sendReset: (_) async {}));
-      expect(find.text(AuthService.legacyResetHelp), findsOne);
-    });
   });
 
   group('Email-only login', () {
@@ -147,52 +142,64 @@ void main() {
       await t.tap(find.widgetWithText(FilledButton, 'Log in'));
       await t.pump();
       expect(find.text('Enter a valid email address'), findsOne);
-      expect(find.text('Registered with only a Student ID?'), findsOne);
+    });
+
+    testWidgets('the login screen has no Student ID login or add-email link', (
+      t,
+    ) async {
+      await _pump(t, const StudentAuthScreen());
+      expect(find.text('Registered with only a Student ID?'), findsNothing);
+      expect(find.text('Student ID number'), findsNothing);
+      expect(find.text('Forgot password?'), findsOne);
+      expect(find.text('New here? Create a student account'), findsOne);
+      await t.ensureVisible(find.text('New here? Create a student account'));
+      await t.tap(find.text('New here? Create a student account'));
+      await t.pumpAndSettle();
+      expect(find.text('Create your account'), findsOne);
     });
   });
 
-  group('Older Student ID-only accounts: add an email', () {
-    testWidgets('checks the form, then explains the next steps', (t) async {
-      final calls = <List<String>>[];
+  group('Other email links (confirm email, change login email)', () {
+    for (final (mode, title) in const [
+      ('verifyEmail', 'Email confirmed'),
+      ('verifyAndChangeEmail', 'Login email changed'),
+      ('recoverEmail', 'Email change undone'),
+    ]) {
+      testWidgets('$mode applies the code and says what happened', (t) async {
+        final codes = <String>[];
+        await _pump(
+          t,
+          EmailActionScreen(
+            mode: mode,
+            code: 'CODE1',
+            apply: (c) async {
+              codes.add(c);
+              return 'juan@school.edu.ph';
+            },
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(codes, ['CODE1']);
+        expect(find.text(title), findsOne);
+        expect(find.text('Go to log in'), findsOne);
+      });
+    }
+
+    testWidgets('an expired or used link shows an error, not success', (
+      t,
+    ) async {
       await _pump(
         t,
-        LinkEmailScreen(linkEmail: (i, p, e) async => calls.add([i, p, e])),
-      );
-      await t.ensureVisible(find.text('Send confirmation link'));
-      await t.tap(find.text('Send confirmation link'));
-      await t.pump();
-      expect(find.text('Enter your 10-digit Student ID'), findsOne);
-      expect(calls, isEmpty);
-
-      await _type(t, 'Student ID number', '2020000001');
-      await _type(t, 'Current password', 'oldpass12');
-      await _type(t, 'Your email address', ' juan@school.edu.ph ');
-      await t.ensureVisible(find.text('Send confirmation link'));
-      await t.tap(find.text('Send confirmation link'));
-      await t.pumpAndSettle();
-      expect(calls, [
-        ['2020000001', 'oldpass12', 'juan@school.edu.ph'],
-      ]);
-      expect(find.text('Check your email'), findsOne);
-      expect(find.textContaining('Log in with juan@school.edu.ph'), findsOne);
-    });
-
-    testWidgets('shows the reason when linking fails', (t) async {
-      await _pump(
-        t,
-        LinkEmailScreen(
-          linkEmail: (_, _, _) async =>
-              throw StateError('Incorrect Student ID or password'),
+        EmailActionScreen(
+          mode: 'verifyEmail',
+          code: 'OLD',
+          apply: (_) async =>
+              throw FirebaseAuthException(code: 'invalid-action-code'),
         ),
       );
-      await _type(t, 'Student ID number', '2020000001');
-      await _type(t, 'Current password', 'wrong');
-      await _type(t, 'Your email address', 'juan@school.edu.ph');
-      await t.ensureVisible(find.text('Send confirmation link'));
-      await t.tap(find.text('Send confirmation link'));
       await t.pumpAndSettle();
-      expect(find.text('Incorrect Student ID or password'), findsOne);
-      expect(find.text('Check your email'), findsNothing);
+      expect(find.text('This link did not work'), findsOne);
+      expect(find.text('Email confirmed'), findsNothing);
     });
   });
 

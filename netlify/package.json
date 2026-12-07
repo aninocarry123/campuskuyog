@@ -6,7 +6,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/push-core.test.js test/expire-core.test.js test/overdue-core.test.js test/link-email-core.test.js test/attachments-core.test.js test/rate-limit.test.js test/cors.test.js"
+    "test": "node --test test/push-core.test.js test/expire-core.test.js test/overdue-core.test.js test/attachments-core.test.js test/admin-core.test.js test/rate-limit.test.js test/cors.test.js"
   },
   "dependencies": {
     "@netlify/blobs": "^10.7.13",

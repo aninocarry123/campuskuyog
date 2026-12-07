@@ -1,14 +1,22 @@
 import 'package:flutter/material.dart';
 
+import '../../services/admin_service.dart';
 import '../../services/auth_service.dart';
-import '../../utils/app_constants.dart';
+import '../../utils/app_colors.dart';
 import '../../utils/ui.dart';
 import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/custom_textfield.dart';
 
+/// USG / OSA administrator log in, and sign up with the single-use access
+/// code from a Super Admin invitation (checked and redeemed on the server).
 class AdminAccessScreen extends StatefulWidget {
-  const AdminAccessScreen({super.key});
+  /// Replace [AdminService.redeem] and [AuthService.loginAdmin] in tests.
+  final Future<void> Function(String name, String email, String pass,
+          String code)?
+      redeem;
+  final Future<void> Function(String email, String pass)? login;
+  const AdminAccessScreen({super.key, this.redeem, this.login});
   @override
   State<AdminAccessScreen> createState() => _AdminAccessScreenState();
 }
@@ -21,27 +29,37 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
   final _confirm = TextEditingController();
   final _code = TextEditingController();
   int _tab = 0; // 0 log in, 1 sign up
-  String _office = AppConstants.offices.first;
   bool _loading = false;
 
+  Future<void> _login() =>
+      (widget.login ?? AuthService.instance.loginAdmin)(_email.text, _pass.text);
+
   Future<void> _submit() async {
-    if (!_form.currentState!.validate()) return;
-    if (_tab == 1 && _pass.text != _confirm.text) {
-      showMsg(context, 'Passwords do not match.');
-      return;
-    }
+    FocusScope.of(context).unfocus();
+    if (_loading || !_form.currentState!.validate()) return;
     setState(() => _loading = true);
     try {
-      if (_tab == 0) {
-        await AuthService.instance.loginAdmin(_email.text, _pass.text);
+      if (_tab == 1) {
+        await (widget.redeem ??
+            (n, e, p, c) => AdminService.instance.redeem(
+              fullName: n,
+              email: e,
+              password: p,
+              code: c,
+            ))(_name.text, _email.text, _pass.text, _code.text);
+        if (!mounted) return;
+        // The account exists now; the code is used up.
+        _code.clear();
+        try {
+          await _login();
+        } catch (_) {
+          if (!mounted) return;
+          setState(() => _tab = 0);
+          showMsg(context, 'Admin account created. Log in to continue.');
+          return;
+        }
       } else {
-        await AuthService.instance.registerAdmin(
-          fullName: _name.text,
-          office: _office,
-          email: _email.text,
-          password: _pass.text,
-          accessCode: _code.text,
-        );
+        await _login();
       }
       if (mounted) Navigator.popUntil(context, (r) => r.isFirst);
     } catch (e) {
@@ -75,7 +93,9 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
               title: 'USG / OSA Admin',
               subtitle: login
                   ? 'Log in with your staff email.'
-                  : 'Create an admin account with a single-use access code.',
+                  : 'Use the single-use access code from your Super Admin '
+                        'invitation. It works once, for the invited email, '
+                        'within 24 hours.',
             ),
             PillToggle(
               labels: const ['Log in', 'Sign up'],
@@ -90,56 +110,29 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (!login) ...[
+                    if (!login)
                       CustomTextField(
                         label: 'Full name',
                         controller: _name,
                         prefixIcon: Icons.person_outline_rounded,
-                        validator: requiredField,
+                        validator: (v) => (v ?? '').trim().length < 3
+                            ? 'Enter your full name'
+                            : null,
                       ),
-                      const Text(
-                        'Office',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: _office,
-                        decoration: const InputDecoration(
-                          prefixIcon: Icon(Icons.apartment_rounded, size: 20),
-                        ),
-                        items: AppConstants.offices
-                            .map(
-                              (o) => DropdownMenuItem(value: o, child: Text(o)),
-                            )
-                            .toList(),
-                        onChanged: (v) => setState(() => _office = v!),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
                     CustomTextField(
-                      label: 'Staff email',
+                      label: login ? 'Email address' : 'Invited email address',
                       controller: _email,
-                      hint: 'admin@usg.edu',
+                      hint: 'you@email.com',
                       prefixIcon: Icons.mail_outline_rounded,
                       keyboardType: TextInputType.emailAddress,
-                      validator: requiredField,
+                      validator: emailField,
                     ),
                     CustomTextField(
-                      label: login ? 'Password' : 'Password (8+ characters)',
+                      label: 'Password',
                       controller: _pass,
                       obscureText: true,
                       prefixIcon: Icons.lock_outline_rounded,
-                      validator: (v) {
-                        if (v == null || v.isEmpty) return 'Required';
-                        if (!login && v.length < 8) {
-                          return 'At least 8 characters';
-                        }
-                        return null;
-                      },
+                      validator: login ? requiredField : strongPassword,
                     ),
                     if (!login)
                       CustomTextField(
@@ -149,7 +142,7 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
                         prefixIcon: Icons.lock_outline_rounded,
                         validator: (v) {
                           if (v == null || v.isEmpty) return 'Required';
-                          if (v != _pass.text) return 'Passwords do not match.';
+                          if (v != _pass.text) return 'Passwords do not match';
                           return null;
                         },
                       ),
@@ -157,9 +150,26 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
                       CustomTextField(
                         label: 'Single-use access code',
                         controller: _code,
-                        hint: 'KUYOG-XXXXXXXXXXXXXXXX',
+                        hint: 'CK-XXXX-XXXX-XXXX',
                         prefixIcon: Icons.key_rounded,
-                        validator: requiredField,
+                        validator: (v) =>
+                            RegExp(
+                              r'^CK-?[A-Z0-9]{4}-?[A-Z0-9]{4}-?[A-Z0-9]{4}$',
+                            ).hasMatch((v ?? '').trim().toUpperCase())
+                            ? null
+                            : 'Enter the code, e.g. CK-7KQM-X3PD-9WTR',
+                      ),
+                    if (!login)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 10),
+                        child: Text(
+                          '$passwordRules Only invited people can sign up: '
+                          'ask the Super Admin for an invitation.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
                       ),
                     const SizedBox(height: 4),
                     CustomButton(

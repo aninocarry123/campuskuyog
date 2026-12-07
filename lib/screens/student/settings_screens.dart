@@ -169,7 +169,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                   KeyValueRow('Student ID (locked)', widget.student.studentId),
                   KeyValueRow(
                     'Login email',
-                    AuthService.instance.loginEmail ?? 'None (Student ID login)',
+                    AuthService.instance.loginEmail ?? '',
                   ),
                   const SizedBox(height: 12),
                   CustomTextField(

@@ -15,7 +15,7 @@ Labels used: **IMPLEMENTED** (code written), **TESTED: PASS** (run and passed),
 | App version | 1.0.0+1 |
 | Web build under test | `flutter build web --release` (6 Dec 2026), served from `build/web` at `http://127.0.0.1:8765` |
 | Browser | Google Chrome 158.0.8127.108, driven headless over the DevTools protocol |
-| Android build | `build/app/outputs/flutter-apk/app-release.apk` (75.5 MB, rebuilt 6 Dec 2026 19:55 with all changes); minSdk 24 (Android 7.0), target/compile SDK 36 |
+| Android build | `build/app/outputs/flutter-apk/app-release.apk` (75.5 MB, rebuilt 7 Dec 2026 14:26 with all changes, including email-only login); minSdk 24 (Android 7.0), target/compile SDK 36 |
 | Backend | Firebase project `activity-57280` (Spark plan: Auth + Firestore), Netlify site `campuskuyog-push` (Free plan: Functions + Blobs) |
 | Tooling | Node 22.21.1, Python 3.13.3, firebase-tools 15.37.0, netlify-cli 27.20.1, OWASP ZAP 2.17.1 (Java 17) |
 
@@ -44,7 +44,7 @@ because of an uninitialised variable, plus the back camera on phones).
 
 - `netlify/netlify.toml`: security headers for the static page
 - `netlify/lib/rate-limit.js` (new), `netlify/test/rate-limit.test.js` (new): per-user request limits
-- `netlify/functions/send-push.mjs`, `link-email.mjs` (converted from `.js` to modern functions so the counters read back exactly), `attachments.mjs`, `expire-errands.js` (sweeps old counters); `lib/*-core.js`: limit check after sign-in
+- `netlify/functions/send-push.mjs`, `link-email.mjs` (later removed, see TC-40) (converted from `.js` to modern functions so the counters read back exactly), `attachments.mjs`, `expire-errands.js` (sweeps old counters); `lib/*-core.js`: limit check after sign-in
 - `lib/utils/ui.dart`, `test/security_test.dart`: message for the server password-policy error
 - Same functions: `X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`, `Referrer-Policy` on every response
 - `firestore.rules`: stricter chat message create rule
@@ -81,7 +81,7 @@ Build: web release of 6 Dec 2026 on the test machine above, Chrome 158 headless,
 | TC-03 | Login | Correct email and password | Signed in to the student home | Signed in | PASS |
 | TC-04 | Login | Wrong password, unknown email, disabled account | Refused; disabled says "Contact USG/OSA" | As expected | PASS |
 | TC-05 | Login | Student ID typed in the email field | Refused ("Enter a valid email address") | Refused | PASS |
-| TC-06 | Legacy accounts | Older Student ID account adds an email | Same UID gets the email; old login stops working; data kept | As expected (16/16) | PASS |
+| TC-06 | Legacy accounts | Older Student ID account adds an email | Same UID gets the email; old login stops working; data kept | As expected (16/16). **Feature later removed** (7 Dec 2026, see TC-40); no account still used a Student ID login | PASS (then removed) |
 | TC-07 | Password reset | Request link, open the real Firebase link, set a new password | New password works, old fails, link single-use | New OK, old rejected, reuse rejected (INVALID_OOB_CODE) | PASS |
 | TC-08 | Account flow summary | account_e2e (28 checks) | All pass | 28/28 | PASS |
 | TC-09 | Post errand | Default reward | "Suggested ₱5", saved `serviceFee` = 5 | Shown; saved integer 5 | PASS |
@@ -102,9 +102,9 @@ Build: web release of 6 Dec 2026 on the test machine above, Chrome 158 headless,
 | TC-24 | Payments / points / hours | Transaction must match errand and balance | Enforced by rules | Rules tests PASS; no browser test | PASS (rules) / UI NOT TESTED |
 | TC-25 | Ratings | One rating per party after completion; totals change only with a rating | Enforced by rules | Rules tests PASS; no browser test | PASS (rules) / UI NOT TESTED |
 | TC-26 | Chat | Only participants; no fake sender, empty, oversized or extra fields | Refused | Rules tests PASS; no browser test | PASS (rules) / UI NOT TESTED |
-| TC-27 | Security rules suite | 348 allow/deny cases against the real rules engine | All as expected | 348/348 | PASS |
-| TC-28 | Flutter unit and widget tests | `flutter test` | All pass | 299/299 | PASS |
-| TC-29 | Backend unit tests | `npm test` in `netlify/` | All pass | 67/67 (0 fail) | PASS |
+| TC-27 | Security rules suite | 348 allow/deny cases against the real rules engine | All as expected | 348/348; 354/354 after the admin invitation rules (7 Dec 2026) | PASS |
+| TC-28 | Flutter unit and widget tests | `flutter test` | All pass | 299/299; 297/297 after the old-login tests were replaced; 306/306 with the admin invitation tests (7 Dec 2026) | PASS |
+| TC-29 | Backend unit tests | `npm test` in `netlify/` | All pass | 67/67 (0 fail); 59/59 after the `link-email` function and its 8 tests were removed (TC-40); 83/83 with the admin function's 24 tests | PASS |
 | TC-30 | Static analysis | `flutter analyze` | No issues | No issues found | PASS |
 | TC-31 | Rate limiting | One user sends 33 push requests in one minute, one after another | First 30 handled, the rest refused with "Too many requests" | 30 handled, 3 refused (429); another user and signed-out requests unaffected | PASS |
 | TC-31b | Rate limiting | One user sends 40 push requests at the same instant | No more than about 30 through | 32 through, 8 refused (a few extra when requests race to create the counter) | PASS (approximate) |
@@ -116,6 +116,23 @@ Build: web release of 6 Dec 2026 on the test machine above, Chrome 158 headless,
 | TC-37 | ID verification photo (hosted web) | New student taps Verify, chooses an ID photo, submits | Photo saved for USG/OSA review; status pending; no error | First reported by the user as "Something went wrong": the security policy blocked the photo picker's `blob:` read (also affected receipt and profile photos). Fixed (`blob:` and `data:` allowed in connect-src). Re-test: 6/6, photo saved (41,040 chars), status pending, screen shows "Under review", 0 policy violations; ZAP unchanged (0 High, 0 Medium) | PASS after fix |
 | TC-38 | Hint text in boxes (hosted web) | Open "Ask to cancel" and the chat box; look at the grey hint text | One clear hint per box | First reported by the user: hints showed twice and looked blurry. Cause: Flutter adds an inline style that hides the browser's own placeholder; the security policy refused it in the user's Chrome, so the browser's placeholder showed under Flutter's hint. Fixed: the same rules now load from `web/flutter-fixes.css` (a normal file, always allowed), and the hint grey was darkened (about 4.5:1 contrast) to read more clearly. Re-test: reproduced with the inline styles blocked, then fixed (placeholder hidden, one hint); live site checked the same way; account 28/28, handoff 14/14 and ID photo 6/6 re-run on the live site, 0 policy errors from the app | PASS (web) |
 | TC-39 | Backup and restore (security items 16-17) | `python tool/firestore_backup.py backup`, then `verify`, then `restore` without `--yes` | Every collection saved to a private local file; restore lists what it would write | 789 documents saved (6 Dec 2026, 20:18; 15 collections incl. errands 112, students 22, chats 88); verify read it back; restore dry run listed the same documents. A real restore was **not** run, to avoid writing to the live database | PASS (backup); restore dry run only |
+| TC-40 | Old login removed (7 Dec 2026) | Login screen; type a Student ID at login and at Forgot password | Only email + password, Show/Hide, Forgot password, Log in, Create account; Student ID refused | No "Registered with only a Student ID?" link or "Add your email" screen; route, service code, admin "Add login email" action and the `link-email` server function deleted. Firebase had 0 accounts still using a Student ID login before removal. Student ID refused at login and reset ("Enter a valid email address") | PASS (local build, then live site) |
+| TC-41 | Registration (all fields) | Valid student; duplicate Student ID; duplicate email; invalid ID, email, weak password, mismatch; offline; unfinished registration | Account + profile + ID reservation; every invalid case refused with nothing half-saved | All as expected (account suite) | PASS (local build, then live site) |
+| TC-42 | CampusKuyog reset page | Real Firebase reset code opened as `<web app>/?mode=resetPassword&oobCode=…` (pasted link, or the email link once the action URL is changed) | Page checks the link, asks new password twice, refuses weak/mismatched, saves through Firebase | "Choose a new password" for the right email; weak and mismatch refused; "Password updated" only after save; new password works, old fails; app login with new password | PASS (local build, then live site) |
+| TC-43 | Reset link errors | Invalid code; used code opened again; used code sent to Firebase | Clear error, no password form, button to request a new link | All refused (INVALID_OOB_CODE) | PASS (local build, then live site) |
+| TC-44 | Confirm-email and change-email links | Real VERIFY_EMAIL and VERIFY_AND_CHANGE_EMAIL codes opened in the web app; invalid code | Firebase marks the email confirmed / switches the login email (same UID); invalid shows an error | Confirmed; login email switched, new email logs in, old does not; invalid shows "This link did not work" | PASS (local build, then live site) |
+| TC-45 | Admin access | Admin login; student at admin login; admin at student login; student writes `admins/{own uid}`, reads admin log and admin records | Only accounts in `admins` reach the admin dashboard; students refused by the database rules (403), whatever the email domain | All as expected (HTTP 403 for the three student requests) | PASS (local build, then live site) |
+| TC-46 | Session | Log in, reload the page; log out, reload | Still signed in after reload; after logout the welcome screen stays | As expected | PASS (local build, then live site) |
+| TC-47 | Account suites after the change | account_e2e, auth2_e2e on the new build | All pass | 34/34 and 17/17 | PASS (local build, then live site) |
+| TC-48 | Real reset email delivered to an inbox | Request a reset for a real address, open the email | Email arrives; its link opens the CampusKuyog page | Not run by the tester tool (it cannot read an inbox). To be done by the student after the action URL is changed | NOT TESTED |
+| TC-49 | Reset link as emailed today | Real reset code with CampusKuyog as continue address; open the link, save a new password on Firebase's page, tap Continue | Password saved; Continue returns to CampusKuyog; new password logs in, old fails | 8/8 on the live site. Pointing the email link straight at the CampusKuyog page was refused by Firebase's API (`EMAIL_TEMPLATE_UPDATE_NOT_ALLOWED`); the app's address was added to Firebase's authorized domains | PASS |
+| TC-50 | Super Admin setup (7 Dec 2026) | No login / wrong secret / server secret / second attempt; test account made the old way opens System Settings → "First-time Super Admin setup" | Only a signed-in non-student with the server secret, only once; role set by the server (custom claim + `admins` record) | 401 without login; "Wrong setup secret"; 200 and role `super_admin` in the login token; second try 409; in the app "Admin Management" appears only after setup | PASS (live) |
+| TC-51 | Invitation and code (spec items 1-3) | Super Admin invites an email in Admin Management, copies the code, closes the dialog | Server makes a random `CK-XXXX-XXXX-XXXX` code, stores only its hash, 24 h expiry; code shown once with Copy | Code in the right form, different for each invitation; Firestore holds only the hash; expiry exactly 24 h; Copy put the code on the clipboard; after Done the code is not shown again; listed as pending; second pending invite for the same email refused | PASS (live, API + browser) |
+| TC-52 | Admin sign-up with the code (items 4, 5, 7) | Invited person signs up (name, email, password twice, code); same code again; random code; right code with another email | Account made once with the invitation's role; every other case refused | Signed up in the app and landed on the admin dashboard; role `admin` even though the request also sent `super_admin`; invitation marked used; reuse "already used" (in the app and the API); invalid "Invalid access code."; other email refused | PASS (live) |
+| TC-53 | Expired and revoked codes (items 6, 8) | Code whose expiry was moved into the past; code revoked by the Super Admin; revoke a used invitation | Refused with a clear reason | "has expired" (410); "was revoked by the Super Admin" (409); used invitation cannot be revoked; list shows used / revoked / expired | PASS (live) |
+| TC-54 | Who can manage admins (items 9-11) | Calls with no login and a forged token; a student; a regular Admin (invite, list, revoke, change status, setup); direct Firestore writes to `admins`, `adminInvitations`, `adminCodes` | Only the Super Admin; nobody can set a role from the app | No login / forged token 401; student and Admin 403 for every action; Admin cannot promote itself (setup 409, Firestore 403); Admin and student cannot read or write invitations (403); old `adminCodes` route closed (403); Admin does not see "Admin Management" | PASS (live) |
+| TC-55 | Deactivate / activate | Super Admin deactivates a test admin, then activates it; tries to deactivate itself | Deactivated admin cannot log in and loses database access at once; self-deactivation refused | Login refused (USER_DISABLED); old session token refused by the rules (403); record moved to `inactiveAdmins`; activate restores login; self refused; all actions in the Activity Log | PASS (live, API) |
+| TC-56 | Regression (items 12-13) | Account suite (registration, login, reset), errand posting, hand-off by PIN and QR, on the live site after the deploy | All pass | 34/34; posting 8/9 (the one miss reads the reward box from the page, which Flutter web leaves empty off-screen; the saved errand had the default ₱5); hand-off 14/14 | PASS |
 
 ## 6. Software environment results
 
@@ -177,10 +194,11 @@ Final run on 6 December 2026, after all changes in this review (Flutter 3.47.5, 
 
 | Check | Command | Result | Status |
 |---|---|---|---|
-| Static analysis, whole project | `flutter analyze` | No issues found (105 s) | TESTED: PASS |
-| Unit and widget tests | `flutter test` | 299/299 passed | TESTED: PASS |
-| Backend unit tests | `npm test` (in `netlify/`) | 67/67 passed | TESTED: PASS |
-| Security rules | `python tool/rules_test.py` | 348/348 passed | TESTED: PASS |
+| Static analysis, whole project | `flutter analyze` | No issues found (105 s); again on 7 Dec 2026 after the admin invitation work: no issues (130 s) | TESTED: PASS |
+| Unit and widget tests | `flutter test` | 299/299 passed; 7 Dec 2026: 306/306 | TESTED: PASS |
+| Backend unit tests | `npm test` (in `netlify/`) | 67/67 passed; 7 Dec 2026: 83/83 | TESTED: PASS |
+| Security rules | `python tool/rules_test.py` | 348/348 passed; 7 Dec 2026: 354/354 | TESTED: PASS |
+| Admin invitation system, live | `admin_api_e2e` and `admin_ui_e2e` against the deployed function, rules and web app | 53/53 and 12/12 (test accounts removed afterwards) | TESTED: PASS |
 
 ## 10. Remaining limitations
 
@@ -188,8 +206,10 @@ Final run on 6 December 2026, after all changes in this review (Flutter 3.47.5, 
 2. Chat, payment and rating screens are protected by tested rules but have no browser end-to-end test.
 3. The server password policy requires 8+ characters and a number; "must contain a letter" is checked in the app only (Firebase can require a specific letter case, not "any letter"). Existing users are not forced to change passwords.
 4. Errand numbers use a client-side counter: any signed-in user can advance it by one (cannot reuse or change existing errands).
-5. Rate limits are per signed-in user: 120/min and 1,200/hour for attachments, 30/min and 300/hour for push, 20/min for admin email linking. During a same-instant flood a few extra requests can get through, because the Blobs library reports some write conflicts as success. If the counter store fails, requests are allowed (logged) so students are never locked out.
+5. Rate limits are per signed-in user: 120/min and 1,200/hour for attachments, 30/min and 300/hour for push; admin management 30/min, Super Admin setup 3/min, admin sign-up 5/min per IP address. During a same-instant flood a few extra requests can get through, because the Blobs library reports some write conflicts as success. If the counter store fails, requests are allowed (logged) so students are never locked out.
 6. Email enumeration protection was already on in Firebase Auth (checked, not changed).
 7. Netlify adds its "Built with Netlify" badge script to every page of the hosted app on the free plan. The Content-Security-Policy blocks its inline code (harmless console messages only); the badge could not be turned off through the API.
 8. The security policy allows fixed hashes for Flutter's and Firebase's start-up code. After upgrading Flutter or Firebase, recheck the browser console and update `web/_headers` (see README).
 9. ZAP active scan (attack mode) not run; only passive scans.
+10. The first Super Admin is set up with a secret kept in the Netlify settings of `campuskuyog-push` (`ADMIN_BOOTSTRAP_SECRET`). Anyone who can read those settings could become Super Admin while none exists; after setup the secret no longer works and can be deleted.
+11. Invitation codes are given to the new admin by the Super Admin (copy and send privately); the app does not email them.

@@ -23,7 +23,21 @@ const RULES = {
     { windowMs: MINUTE, max: 30 },
     { windowMs: HOUR, max: 300 },
   ],
-  'link-email': [{ windowMs: MINUTE, max: 20 }],
+  // Admin management (per Super Admin).
+  admin: [
+    { windowMs: MINUTE, max: 30 },
+    { windowMs: HOUR, max: 300 },
+  ],
+  // Super Admin setup secret guesses (per account).
+  'admin-bootstrap': [
+    { windowMs: MINUTE, max: 3 },
+    { windowMs: HOUR, max: 10 },
+  ],
+  // Access code guesses while not signed in (per IP address).
+  'admin-redeem': [
+    { windowMs: MINUTE, max: 5 },
+    { windowMs: HOUR, max: 30 },
+  ],
 };
 
 const MESSAGE = 'Too many requests. Wait a minute and try again.';

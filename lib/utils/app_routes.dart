@@ -11,14 +11,17 @@ class AppRoutes {
   static const String adminAccess = '/admin';
   static const String forgotPassword = '/forgot-password';
   static const String resetPassword = '/reset-password';
-  static const String linkEmail = '/link-email';
+  static const String emailAction = '/email-action';
 
-  /// Opens the reset screen directly when a Firebase reset link points at
-  /// the web app (…/?mode=resetPassword&oobCode=…).
-  static String get initialRoute =>
-      Uri.base.queryParameters['mode'] == 'resetPassword'
-      ? resetPassword
-      : welcome;
+  /// Firebase's email links open the web app with `?mode=…&oobCode=…`
+  /// (the action URL set in Firebase Authentication). Opens the matching
+  /// screen directly.
+  static String get initialRoute {
+    final mode = Uri.base.queryParameters['mode'];
+    if (mode == 'resetPassword') return resetPassword;
+    if (EmailActionScreen.modes.contains(mode)) return emailAction;
+    return welcome;
+  }
 
   static Route<dynamic> generateRoute(RouteSettings settings) {
     final Widget page;
@@ -33,8 +36,12 @@ class AppRoutes {
         page = const ForgotPasswordScreen();
       case resetPassword:
         page = const ResetPasswordScreen();
-      case linkEmail:
-        page = const LinkEmailScreen();
+      case emailAction:
+        final q = Uri.base.queryParameters;
+        page = EmailActionScreen(
+          mode: q['mode'] ?? '',
+          code: q['oobCode'] ?? '',
+        );
       default:
         page = const AuthGate();
     }

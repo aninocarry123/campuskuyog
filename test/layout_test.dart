@@ -231,7 +231,6 @@ void main() {
     'Post errand': () => const PostErrandScreen(student: _me),
     'Forgot password': () => const ForgotPasswordScreen(),
     'Reset password': () => const ResetPasswordScreen(),
-    'Add email (older account)': () => const LinkEmailScreen(),
   };
   const pageCases = [
     (Size(320, 568), 1.0),

@@ -11,6 +11,7 @@ import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:my_app/models/errand_model.dart';
 import 'package:my_app/models/student_model.dart';
 import 'package:my_app/screens/admin/activity_log_page.dart';
@@ -19,6 +20,7 @@ import 'package:my_app/screens/admin/admin_tabs.dart';
 import 'package:my_app/screens/auth_gate.dart';
 import 'package:my_app/screens/student/settings_screens.dart';
 import 'package:my_app/screens/student/dashboard_tab.dart';
+import 'package:my_app/services/admin_service.dart';
 import 'package:my_app/services/firestore_service.dart';
 import 'package:my_app/services/report_saver.dart';
 import 'package:my_app/services/social_service.dart';
@@ -94,27 +96,72 @@ void main() {
     });
   });
 
-  group('#20 removing access', () {
-    setUp(() async {
-      await db.collection('admins').doc('admin1').set({'fullName': 'A'});
-      await db.collection('admins').doc('admin2').set({'fullName': 'B'});
-    });
+  group('#20 administrator access is decided by the server', () {
+    tearDown(() => AdminService.instance.postOverride = null);
 
-    test('an admin can revoke another admin, and it is logged', () async {
-      await fs.revokeAdmin('admin2', adminId: 'admin1', reason: 'Term ended');
-      expect((await db.collection('admins').doc('admin2').get()).exists, isFalse);
-      final log = (await db.collection('adminLogs').get()).docs.single.data();
-      expect(log['action'], 'revoke_admin');
-      expect(log['targetId'], 'admin2');
-      expect(log['reason'], 'Term ended');
-    });
-
-    test('an admin cannot revoke themselves', () async {
-      expect(
-        () => fs.revokeAdmin('admin1', adminId: 'admin1', reason: 'x'),
-        throwsStateError,
+    test('registering by code sends no role and no admin flag', () async {
+      late Map<String, dynamic> sent;
+      AdminService.instance.postOverride = (url, headers, body) async {
+        sent = (jsonDecode(body) as Map).cast<String, dynamic>();
+        expect(url.toString(), AppConstants.adminEndpoint);
+        expect(headers.containsKey('Authorization'), isFalse);
+        return http.Response('{"ok":true,"role":"admin"}', 200);
+      };
+      await AdminService.instance.redeem(
+        fullName: ' New Admin ',
+        email: ' n@x.com ',
+        password: 'Admin2026x',
+        code: ' CK-7KQM-X3PD-9WTR ',
       );
-      expect((await db.collection('admins').doc('admin1').get()).exists, isTrue);
+      expect(sent.keys.toSet(), {
+        'action',
+        'fullName',
+        'email',
+        'password',
+        'code',
+      });
+      expect(sent['action'], 'redeem');
+      expect(sent['code'], 'CK-7KQM-X3PD-9WTR');
+    });
+
+    test('a refused code shows the server message, nothing else', () async {
+      AdminService.instance.postOverride = (_, _, _) async =>
+          http.Response('{"error":"This access code was already used."}', 409);
+      expect(
+        () => AdminService.instance.redeem(
+          fullName: 'A B C',
+          email: 'n@x.com',
+          password: 'Admin2026x',
+          code: 'CK-7KQM-X3PD-9WTR',
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'This access code was already used.',
+          ),
+        ),
+      );
+    });
+
+    test('offline is reported plainly', () async {
+      AdminService.instance.postOverride = (_, _, _) async =>
+          throw Exception('SocketException: host lookup failed');
+      expect(
+        () => AdminService.instance.redeem(
+          fullName: 'A B C',
+          email: 'n@x.com',
+          password: 'Admin2026x',
+          code: 'CK-7KQM-X3PD-9WTR',
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('offline'),
+          ),
+        ),
+      );
     });
   });
 

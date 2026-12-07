@@ -1382,31 +1382,6 @@ class FirestoreService {
       .snapshots()
       .map((s) => s.docs.map((d) => {'uid': d.id, ...d.data()}).toList());
 
-  /// Removes another administrator's access (logged). The rules never let
-  /// an admin revoke themselves, so at least one admin always remains.
-  Future<void> revokeAdmin(
-    String uid, {
-    required String adminId,
-    required String reason,
-  }) {
-    if (uid == adminId) {
-      throw StateError('You cannot revoke your own access.');
-    }
-    final batch = _db.batch();
-    batch.delete(_db.collection('admins').doc(uid));
-    batch.set(
-      _logs.doc(),
-      adminLog(
-        adminId: adminId,
-        action: 'revoke_admin',
-        targetType: 'admin',
-        targetId: uid,
-        reason: reason,
-      ),
-    );
-    return batch.commit();
-  }
-
   // ---------- Profile pictures ----------
 
   /// Profile photos live in `avatars/{uid}` (not the student doc) so that

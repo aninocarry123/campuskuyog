@@ -4,6 +4,7 @@ import '../../models/errand_model.dart';
 import '../../models/social_models.dart';
 import '../../models/student_model.dart';
 import '../../models/transaction_model.dart';
+import '../../services/admin_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/firestore_service.dart';
 import '../../services/social_service.dart';
@@ -13,6 +14,7 @@ import '../../utils/ui.dart';
 import '../../widgets/adaptive_nav.dart';
 import '../../widgets/common.dart';
 import 'activity_log_page.dart';
+import 'admin_management_page.dart';
 import 'admin_pages.dart';
 import 'admin_tabs.dart';
 
@@ -49,6 +51,17 @@ class _AdminShellState extends State<AdminShell> {
     (Icons.policy_outlined, Icons.policy_rounded, 'Activity Log'),
   ];
 
+  /// Shown to the Super Admin only (index 11).
+  static const _adminMgmt = (
+    Icons.manage_accounts_outlined,
+    Icons.manage_accounts_rounded,
+    'Admin Management',
+  );
+
+  late final _role = AuthService.instance.watchAdminRole(
+    AuthService.instance.currentUser?.uid ?? '',
+  );
+
   late final _errands = FirestoreService.instance.watchAllErrands();
   late final _students = FirestoreService.instance.watchAllStudents();
   late final _tx = FirestoreService.instance.watchAllTransactions();
@@ -66,7 +79,17 @@ class _AdminShellState extends State<AdminShell> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => StreamBuilder<String?>(
+    stream: _role,
+    builder: (context, roleSnap) => _build(
+      context,
+      roleSnap.data == AdminService.superAdmin,
+    ),
+  );
+
+  Widget _build(BuildContext context, bool isSuper) {
+    final items = [..._items, if (isSuper) _adminMgmt];
+    if (_tab >= items.length) _tab = 0;
     return StreamBuilder<List<ErrandModel>>(
       stream: _errands,
       builder: (context, eSnap) => StreamBuilder<List<StudentModel>>(
@@ -128,6 +151,7 @@ class _AdminShellState extends State<AdminShell> {
                         7 => AdminOverview(data: data),
                         8 => AnalyticsPage(data: data),
                         10 => ActivityLogPage(data: data),
+                        11 => AdminManagementPage(myUid: data.adminUid),
                         _ => SystemSettingsPage(data: data),
                       };
                     }
@@ -140,13 +164,13 @@ class _AdminShellState extends State<AdminShell> {
                             .length ??
                         0;
                     return AdaptiveNavScaffold(
-                      title: _items[_tab].$3,
+                      title: items[_tab].$3,
                       brandSubtitle: 'USG / OSA Admin',
                       selectedIndex: _tab,
                       onSelect: (i) => setState(() => _tab = i),
                       body: KeyedSubtree(key: ValueKey(_tab), child: body),
                       items: [
-                        for (final (i, it) in _items.indexed)
+                        for (final (i, it) in items.indexed)
                           NavItem(
                             it.$1,
                             it.$2,

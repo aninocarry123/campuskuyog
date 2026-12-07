@@ -81,59 +81,99 @@ The release build is still signed with the debug key. Before publishing to
 the Play Store, create an upload key and set `signingConfig` in
 `android/app/build.gradle.kts`.
 
-## Adding an administrator
+## Administrators (Super Admin and Admin)
 
-Admin accounts are created with a single-use access code:
+Two levels, stored in `admins/{uid}.role` and in the matching Firebase
+custom claim:
 
-1. `python tool/new_admin_code.py` prints a random code
-   (`KUYOG-` + 16 letters/digits). Nothing is written anywhere.
-2. Firebase console → Firestore → `adminCodes` → Add document: document ID
-   = the code, field `used` (boolean) = `false`.
-3. Give the code privately to the new administrator, who enters it on the
-   admin sign-up screen. It stops working once used.
+- **Super Admin** — invites, activates and deactivates administrators
+  (admin console → **Admin Management**).
+- **Admin** — uses the admin console; cannot create administrators.
+  Accounts made before roles existed count as Admin.
 
-The rules reject codes shorter than 12 characters after `KUYOG-`, and nobody
-can read the `adminCodes` collection, so codes cannot be guessed or probed.
-To remove an administrator, another admin revokes their access in the admin
-**System Settings** page (requirement 20).
+Everything that grants or removes admin access runs on the server
+(`netlify/functions/admin.mjs`, checks in `netlify/lib/admin-core.js`,
+Firebase Admin SDK). The Firestore rules refuse every app write to
+`admins`, `inactiveAdmins`, `adminInvitations` and the old `adminCodes`.
+
+**First Super Admin (one time).** In Netlify → `campuskuyog-push` →
+Environment variables, set `ADMIN_BOOTSTRAP_SECRET` to a long random value
+(24+ characters) and redeploy. An existing admin then opens **System
+Settings → First-time Super Admin setup** and enters that secret. It only
+works while no Super Admin exists; students can never use it.
+
+**Inviting an administrator.** Admin Management → enter the person's email,
+role and office → **Create invitation and access code**. The server makes a
+random code like `CK-7KQM-X3PD-9WTR` (`crypto.randomBytes`, 60 bits), stores
+only its SHA-256 hash in `adminInvitations`, and shows the code once with a
+**Copy** button. Send it privately. The code:
+
+- works only for the invited email, once, within 24 hours;
+- is claimed in a Firestore transaction before the account is made, so two
+  people cannot redeem it at the same time;
+- is released again if creating the account fails (the half-made login is
+  deleted);
+- can be revoked while unused.
+
+The invited person opens Admin access → **Sign up** and enters full name,
+the invited email, password (8+ with letters and numbers), confirmation and
+the code. The server creates the Firebase account, sets the role claim and
+writes `admins/{uid}`.
+
+**Deactivating.** Admin Management → **Deactivate** moves the record to
+`inactiveAdmins/{uid}` (so the rules stop that admin on the next request),
+disables the login and ends open sessions. **Activate** reverses it. You
+cannot deactivate yourself or the last Super Admin. Every action is written
+to the Activity Log (`adminLogs`). Codes, passwords and tokens are never
+logged. Requests are rate limited (sign-up attempts per IP address).
 
 ## Student accounts and password reset
 
-- **Registration** needs full name, 10-digit Student ID, email, password
-  (8+ characters with letters and numbers) and confirmation. The Student
-  ID is reserved in `studentIds/{id}` so it can be used once; when the
-  roster check is on, only roster IDs can register. If saving the profile
+- **Registration** needs full name, 10-digit Student ID, email, course /
+  program, year level, password (8+ characters with letters and numbers)
+  and confirmation. The Student ID is only for identity and eligibility:
+  it is reserved in `studentIds/{id}` so it can be used once, and when the
+  roster check is on only roster IDs can register. If saving the profile
   fails, the new login is deleted again. A login left without a profile by
-  an older failed registration is completed when the student registers
-  again with the same email and password. A confirmation link is emailed
-  (not required to continue).
-- **Login** is by email and password only. The Student ID is for
-  verification, not for logging in.
-- **Older Student ID-only accounts** (`<id>@campuskuyog.app` logins) add an
-  email to the *same* account (same uid: errands, messages, points, hours
-  and history stay). Students who know their password use **Registered
-  with only a Student ID?** on the login screen: Student ID + current
-  password + email, then they open the confirmation link sent to that
-  email. Students who forgot their password go to USG / OSA: after
-  checking their school ID, an admin uses **Users → ⋮ → Add login email
-  (older account)** (`netlify/functions/link-email.js`, admin-only, logged
-  in adminLogs); the student then uses **Forgot password?** with that
-  email, which proves they own it.
-- **Forgot password** sends Firebase Authentication's reset email. Its link
-  opens Firebase's secure page (`activity-57280.firebaseapp.com/__/auth/action`),
-  where the new password is saved; the student then logs in with it. If the
-  link will not open, it can be pasted into the app (**Link not opening?
-  Paste it here**). Links work once and expire after 1 hour. The app gives
-  the same reply whether or not an email has an account, and allows one
-  request per minute per device (Firebase adds its own limits).
-- **Student ID-only accounts** have no email until they add one (above),
-  so they cannot get a reset link before that. The form refuses every
-  Student ID the same way, so it never reveals which IDs exist.
+  an earlier failed registration is completed when the student registers
+  again with the same email and password. A confirmation link is emailed;
+  USG / OSA approval of the ID photo is still needed to post or run
+  errands.
+- **Login** is by email and password only. A Student ID is never a login.
+  The old Student ID login and the "Add your email" screen for older
+  accounts were removed (no accounts still used them).
+- **Forgot password** sends Firebase Authentication's reset email
+  (`sendPasswordResetEmail` with the web app as the continue address).
+  Today its link opens Firebase's secure reset page
+  (`activity-57280.firebaseapp.com/__/auth/action`): the student types the
+  new password and saves it, then **Continue** returns to CampusKuyog to
+  log in. Links work once and expire after 1 hour. The link can also be
+  pasted into the app (**Link not opening? Paste it here**), which opens
+  the CampusKuyog reset page. The app gives the same reply whether or not
+  an email has an account, and allows one request per minute per device
+  (Firebase adds its own limits).
+- **CampusKuyog reset page** (`ResetPasswordScreen`): opened as
+  `https://campuskuyog-app.netlify.app/?mode=resetPassword&oobCode=…` it
+  checks the link, asks for the new password twice and saves it through
+  Firebase. An invalid, used or expired link shows an error and a button to
+  request a new one. The same web app also handles the other email links
+  (confirm email, confirm a new login email, undo an email change).
 
-Reset emails come from `noreply@activity-57280.firebaseapp.com`. In the
+To make the email link open the CampusKuyog page directly (optional):
+
+1. Firebase console → Authentication → **Settings → Authorized domains**
+   must include `campuskuyog-app.netlify.app` (added 7 Dec 2026).
+2. Authentication → **Templates → Password reset → Edit (pencil) →
+   Customize action URL:** `https://campuskuyog-app.netlify.app/`. This
+   one action URL is used by every email template; the web app handles all
+   of them. The Firebase API refused this change for this project
+   (`EMAIL_TEMPLATE_UPDATE_NOT_ALLOWED`, 7 Dec 2026); it can only be tried
+   in the console. Deploy the web app before changing it.
+
+Emails come from `noreply@activity-57280.firebaseapp.com`. In the
 Firebase console → Project settings → General, set **Public-facing name**
-to `CampusKuyog` so the email and the reset page say CampusKuyog (it is
-shown as `%APP_NAME%` in Authentication → Templates).
+to `CampusKuyog` so the email says CampusKuyog (it is shown as
+`%APP_NAME%` in Authentication → Templates).
 
 ## Errand report (CSV)
 

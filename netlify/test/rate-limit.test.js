@@ -4,7 +4,6 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { allow, limiter, sweepCounters, RULES } = require('../lib/rate-limit');
 const { handlePush } = require('../lib/push-core');
-const { handleLinkEmail } = require('../lib/link-email-core');
 const { handleAttachments } = require('../lib/attachments-core');
 
 const NOW = 1_800_000_000_000;
@@ -42,8 +41,8 @@ test('allows up to the per-minute limit, then refuses', async () => {
 
 test('a refused request does not count', async () => {
   const s = store();
-  const max = RULES['link-email'][0].max;
-  for (let i = 0; i < max + 5; i++) await allow(s, 'link-email', 'adm', NOW);
+  const max = RULES.push[0].max;
+  for (let i = 0; i < max + 5; i++) await allow(s, 'push', 'u1', NOW);
   const key = [...s.m.keys()][0];
   assert.equal(JSON.parse(s.m.get(key)).c, max);
 });
@@ -124,14 +123,6 @@ test('send-push answers 429 when the user is over the limit', async () => {
   );
   assert.equal(r.status, 429);
   assert.match(r.json.error, /Too many requests/);
-});
-
-test('link-email answers 429 before doing anything else', async () => {
-  const r = await handleLinkEmail(
-    { idToken: 'token-adm', body: {} },
-    { auth: { async verifyIdToken() { return { uid: 'adm' }; } }, db: null, now: NOW, limit: refuse },
-  );
-  assert.equal(r.status, 429);
 });
 
 test('attachments answers 429 when the user is over the limit', async () => {

@@ -176,10 +176,15 @@ class AppConstants {
   static const String pushEndpoint =
       'https://campuskuyog-push.netlify.app/.netlify/functions/send-push';
 
-  /// Admin-only Netlify Function that gives an older Student ID-only
-  /// account a login email (netlify/functions/link-email.js).
-  static const String linkEmailEndpoint =
-      'https://campuskuyog-push.netlify.app/.netlify/functions/link-email';
+  /// Netlify Function for administrator accounts: Super Admin setup,
+  /// invitations with single-use access codes, registration by code and
+  /// admin management (netlify/functions/admin.mjs).
+  static const String adminEndpoint =
+      'https://campuskuyog-push.netlify.app/.netlify/functions/admin';
+
+  /// The hosted web app. Email links (password reset and others) lead
+  /// back here.
+  static const String webAppUrl = 'https://campuskuyog-app.netlify.app/';
 
   /// Netlify Function that stores and serves errand attachments (Word,
   /// PDF, images) in private Netlify Blobs storage
@@ -189,11 +194,6 @@ class AppConstants {
 
   /// QR payload prefix: `ck:errandId:pin`
   static const String qrPrefix = 'ck';
-
-  /// Legacy accounts log in with their Student ID; Firebase Auth needs an
-  /// email, so those accounts use a synthetic address.
-  static String studentEmail(String studentId) =>
-      '${studentId.trim()}@campuskuyog.app';
 
   static int feeForUrgency(String urgency) {
     if (urgency == urgencyVery) return baseFee + feeVeryUrgent;

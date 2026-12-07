@@ -3,6 +3,8 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
+    // Deactivated administrators are moved to inactiveAdmins by the server,
+    // so this check stops them on their very next request.
     function isAdmin() {
       return signedIn() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid));
@@ -89,37 +91,29 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/config/registration).data.get('requireRoster', false) == true;
     }
 
-    // Admin access codes must be long and random (tool/new_admin_code.py):
-    // KUYOG- then at least 12 letters/digits. Short codes could be guessed,
-    // and a guessed code makes the guesser an admin.
-    function strongCode(code) {
-      return code is string && code.matches('^KUYOG-[A-Z0-9]{12,40}$');
-    }
-
-    // Admin accounts: created once with a single-use code (adminCodes).
+    // Administrator accounts. Created, activated and deactivated only by
+    // the server (netlify/functions/admin.mjs, Firebase Admin SDK): the
+    // Super Admin invites, the invited person redeems a single-use code.
+    // The app may read its own record (and admins may list them) but can
+    // never create one or change a role or status.
     match /admins/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create: if signedIn() && request.auth.uid == uid
-        && strongCode(request.resource.data.code)
-        && getAfter(/databases/$(database)/documents/adminCodes/$(request.resource.data.code)).data.usedBy == request.auth.uid;
-      allow update: if false;
-      // Another admin can revoke access (never their own, so at least one
-      // admin always remains). The decision is logged in adminLogs.
-      allow delete: if isAdmin() && request.auth.uid != uid;
+      allow create, update, delete: if false;
     }
 
-    // Seed codes in the console: doc id from tool/new_admin_code.py, field
-    // used = false. Nobody can read codes, so they cannot be probed one by
-    // one; the app learns a code is wrong when using it fails.
+    // Deactivated administrators (moved here by the server). Server only.
+    match /inactiveAdmins/{uid} {
+      allow read, write: if false;
+    }
+
+    // Invitations hold only a hash of each access code. Server only.
+    match /adminInvitations/{id} {
+      allow read, write: if false;
+    }
+
+    // Old hand-made codes (before invitations). Closed.
     match /adminCodes/{code} {
-      allow get: if false;
-      allow update: if signedIn()
-        && strongCode(code)
-        && resource.data.used == false
-        && request.resource.data.used == true
-        && request.resource.data.usedBy == request.auth.uid
-        && changed().hasOnly(['used', 'usedBy']);
-      allow list, create, delete: if false;
+      allow read, write: if false;
     }
 
     // Student ID reservation (uid only, no personal data). Prevents the same

@@ -29,9 +29,10 @@ void backToLogin(BuildContext context) {
 
 /// Step 1: ask for the email and send Firebase's password reset link.
 ///
-/// The link opens Firebase Authentication's secure reset page, where the
-/// student sets the new password. Nothing about the reset is stored by the
-/// app, and the reply is the same whether or not the email has an account.
+/// The link opens the CampusKuyog reset page ([ResetPasswordScreen] on the
+/// web app), where the student sets the new password through Firebase
+/// Authentication. Nothing about the reset is stored by the app, and the
+/// reply is the same whether or not the email has an account.
 class ForgotPasswordScreen extends StatefulWidget {
   /// Replaces [AuthService.sendPasswordReset] in tests.
   final Future<void> Function(String email)? sendReset;
@@ -87,14 +88,6 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     });
   }
 
-  String? _validateEmail(String? v) {
-    final t = (v ?? '').trim();
-    if (RegExp(r'^\d+$').hasMatch(t)) {
-      return 'Enter an email address, not a Student ID';
-    }
-    return emailField(v);
-  }
-
   @override
   void dispose() {
     _timer?.cancel();
@@ -120,7 +113,6 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 : null,
           ),
           if (_sentTo == null) _requestCard() else _sentCard(_sentTo!),
-          InfoBox.text(AuthService.legacyResetHelp),
         ],
       ),
     ),
@@ -138,7 +130,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             hint: 'you@email.com',
             prefixIcon: Icons.mail_outline_rounded,
             keyboardType: TextInputType.emailAddress,
-            validator: _validateEmail,
+            validator: emailField,
           ),
           CustomButton(
             label: 'Send reset link',
@@ -178,10 +170,15 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         ),
         const _Step(
           2,
-          'Tap the link in the email. A secure page opens in your browser.',
+          'Tap the link in the email. A secure reset page opens in your '
+          'browser.',
         ),
-        const _Step(3, 'Type your new password there and tap Save.'),
-        const _Step(4, 'Come back and log in with your new password.'),
+        const _Step(3, 'Type your new password there and save it.'),
+        const _Step(
+          4,
+          'Tap Continue (or come back to the app) and log in with your new '
+          'password.',
+        ),
         const SizedBox(height: 12),
         CustomButton(
           label: 'Back to log in',
@@ -257,9 +254,9 @@ class _Step extends StatelessWidget {
 
 // ------------------------------------------------------------- reset
 
-/// Sets the new password from a reset link, for when the link cannot open
-/// Firebase's page (or opens this web app with `?oobCode=`). Accepts the
-/// whole link from the email, checks it first, then asks for the password.
+/// Sets the new password from a reset link. The link in the email opens
+/// this screen on the web app (`?mode=resetPassword&oobCode=…`); it can
+/// also be pasted here. Checks the link first, then asks for the password.
 class ResetPasswordScreen extends StatefulWidget {
   /// Replace [AuthService.checkResetCode] / [AuthService.confirmPasswordReset]
   /// in tests.
@@ -410,7 +407,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
             CustomTextField(
               label: 'Reset link',
               controller: _link,
-              hint: 'https://activity-57280.firebaseapp.com/__/auth/action?…',
+              hint: 'https://campuskuyog-app.netlify.app/?mode=resetPassword…',
               prefixIcon: Icons.link_rounded,
               keyboardType: TextInputType.url,
               validator: requiredField,
@@ -501,156 +498,132 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   ];
 }
 
-// ------------------------------------------------------- older accounts
+// ------------------------------------------------------ other email links
 
-/// Older accounts registered with only a Student ID: add a login email to
-/// the same account (same uid, all data kept). Needs the current password;
-/// the email only becomes the login after its confirmation link is opened.
-class LinkEmailScreen extends StatefulWidget {
-  /// Replaces [AuthService.linkLegacyEmail] in tests.
-  final Future<void> Function(String id, String password, String email)?
-  linkEmail;
-  const LinkEmailScreen({super.key, this.linkEmail});
+/// The other links Firebase emails, opened on the web app:
+/// `verifyEmail` (confirm the email after registering),
+/// `verifyAndChangeEmail` (confirm a new login email set in the profile) and
+/// `recoverEmail` (undo a login email change the owner did not make).
+class EmailActionScreen extends StatefulWidget {
+  final String mode;
+  final String code;
+
+  /// Replaces [AuthService.applyEmailAction] in tests.
+  final Future<String?> Function(String code)? apply;
+  const EmailActionScreen({
+    super.key,
+    required this.mode,
+    required this.code,
+    this.apply,
+  });
+
+  /// Modes this screen handles (password resets use [ResetPasswordScreen]).
+  static const modes = {'verifyEmail', 'verifyAndChangeEmail', 'recoverEmail'};
+
   @override
-  State<LinkEmailScreen> createState() => _LinkEmailScreenState();
+  State<EmailActionScreen> createState() => _EmailActionScreenState();
 }
 
-class _LinkEmailScreenState extends State<LinkEmailScreen> {
-  final _form = GlobalKey<FormState>();
-  final _id = TextEditingController();
-  final _pass = TextEditingController();
-  final _email = TextEditingController();
-  bool _loading = false;
-  String? _sentTo;
+class _EmailActionScreenState extends State<EmailActionScreen> {
+  bool _loading = true;
+  String? _error;
+  String? _email;
 
-  Future<void> _submit() async {
-    FocusScope.of(context).unfocus();
-    if (_loading || !_form.currentState!.validate()) return;
-    setState(() => _loading = true);
+  @override
+  void initState() {
+    super.initState();
+    _run();
+  }
+
+  Future<void> _run() async {
     try {
-      final email = _email.text.trim();
-      await (widget.linkEmail ??
-          (id, p, e) => AuthService.instance.linkLegacyEmail(
-            studentId: id,
-            password: p,
-            newEmail: e,
-          ))(_id.text.trim(), _pass.text, email);
-      if (mounted) setState(() => _sentTo = email);
+      if (widget.code.isEmpty) throw StateError('This link is incomplete.');
+      final email =
+          await (widget.apply ?? AuthService.instance.applyEmailAction)(
+            widget.code,
+          );
+      if (mounted) setState(() => _email = email);
     } catch (e) {
-      if (mounted) showMsg(context, errText(e));
+      if (mounted) setState(() => _error = errText(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  @override
-  void dispose() {
-    for (final c in [_id, _pass, _email]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
+  (String, String) get _done => switch (widget.mode) {
+    'verifyAndChangeEmail' => (
+      'Login email changed',
+      'Log in with ${_email ?? 'your new email'} from now on.',
+    ),
+    'recoverEmail' => (
+      'Email change undone',
+      'Your login email is ${_email ?? 'back to the old one'} again. If you '
+          'did not make that change, reset your password now.',
+    ),
+    _ => ('Email confirmed', '${_email ?? 'Your email'} is confirmed.'),
+  };
 
   @override
   Widget build(BuildContext context) => AppShell(
-    title: 'Add your email',
+    title: 'Email link',
     showBack: true,
     body: SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Heading(
-            tag: 'Older accounts',
-            title: _sentTo == null
-                ? 'Add an email to your account'
-                : 'Check your email',
-            subtitle: _sentTo == null
-                ? 'CampusKuyog now logs in with email. Your errands, messages, '
-                      'points and history stay with your account.'
-                : null,
-          ),
-          if (_sentTo == null) _formCard() else _sentCard(_sentTo!),
-          InfoBox.text(
-            'Forgot your password? Visit the USG / OSA office with your school '
-            'ID. They will add your email, then use "Forgot password?" on the '
-            'login screen.',
-          ),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.all(40),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_error != null) ...[
+            const Heading(tag: 'Account', title: 'This link did not work'),
+            InfoBox(
+              tone: InfoTone.danger,
+              child: Text(
+                '$_error It may have expired or been used already.',
+                style: const TextStyle(height: 1.4),
+              ),
+            ),
+            const SizedBox(height: 16),
+            CustomButton(
+              label: 'Go to log in',
+              icon: Icons.login_rounded,
+              onPressed: () => backToLogin(context),
+            ),
+          ] else ...[
+            Heading(tag: 'Account', title: _done.$1),
+            CardBox(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                children: [
+                  const IconBadge(
+                    Icons.check_circle_rounded,
+                    color: AppColors.success,
+                    size: 60,
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    _done.$2,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textMuted,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  CustomButton(
+                    label: 'Go to log in',
+                    icon: Icons.login_rounded,
+                    onPressed: () => backToLogin(context),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
-    ),
-  );
-
-  Widget _formCard() => CardBox(
-    padding: const EdgeInsets.all(20),
-    child: Form(
-      key: _form,
-      child: Column(
-        children: [
-          CustomTextField(
-            label: 'Student ID number',
-            controller: _id,
-            hint: '2024123456',
-            prefixIcon: Icons.badge_outlined,
-            keyboardType: TextInputType.number,
-            maxLength: 10,
-            validator: (v) => RegExp(r'^\d{10}$').hasMatch((v ?? '').trim())
-                ? null
-                : 'Enter your 10-digit Student ID',
-          ),
-          CustomTextField(
-            label: 'Current password',
-            controller: _pass,
-            obscureText: true,
-            prefixIcon: Icons.lock_outline_rounded,
-            validator: requiredField,
-          ),
-          CustomTextField(
-            label: 'Your email address',
-            controller: _email,
-            hint: 'you@email.com',
-            prefixIcon: Icons.mail_outline_rounded,
-            keyboardType: TextInputType.emailAddress,
-            validator: emailField,
-          ),
-          CustomButton(
-            label: 'Send confirmation link',
-            icon: Icons.send_rounded,
-            isLoading: _loading,
-            onPressed: _submit,
-          ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _sentCard(String email) => CardBox(
-    padding: const EdgeInsets.all(20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Center(
-          child: IconBadge(
-            Icons.mark_email_read_rounded,
-            color: AppColors.success,
-            size: 60,
-          ),
-        ),
-        const SizedBox(height: 14),
-        _Step(1, 'Open the email we sent to $email (check Spam too).'),
-        const _Step(2, 'Tap the link to confirm the address.'),
-        _Step(
-          3,
-          'Log in with $email and your same password. Your Student ID no '
-          'longer works for logging in.',
-        ),
-        const SizedBox(height: 8),
-        CustomButton(
-          label: 'Back to log in',
-          icon: Icons.login_rounded,
-          onPressed: () => backToLogin(context),
-        ),
-      ],
     ),
   );
 }

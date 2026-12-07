@@ -6,6 +6,7 @@ import '../../models/errand_model.dart';
 import '../../models/social_models.dart';
 import '../../models/student_model.dart';
 import '../../models/transaction_model.dart';
+import '../../services/admin_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/errand_report.dart';
 import '../../services/firestore_service.dart';
@@ -347,43 +348,6 @@ class UserManagementPage extends StatelessWidget {
       ? reactivateFlow(context, data, s.uid)
       : suspendFlow(context, data, s.uid);
 
-  /// For an older Student ID-only account whose owner forgot the password:
-  /// after checking their school ID in person, add their email to the same
-  /// account; they then reset the password with "Forgot password?".
-  Future<void> _linkEmail(BuildContext context, StudentModel s) async {
-    final email = await promptText(
-      context,
-      title: 'Add login email for ${s.fullName}',
-      hint: 'student@email.com',
-      message:
-          'Only for older accounts registered with a Student ID '
-          '(${s.studentId}). Check the student’s school ID in person first. '
-          'The account, its errands and points stay the same; the student '
-          'then uses "Forgot password?" with this email.',
-      confirm: 'Add email',
-    );
-    if (email == null || !context.mounted) return;
-    if (emailField(email) != null) {
-      showMsg(context, 'Enter a valid email address.');
-      return;
-    }
-    try {
-      await AuthService.instance.adminLinkEmail(
-        studentUid: s.uid,
-        email: email,
-      );
-      if (context.mounted) {
-        showMsg(
-          context,
-          'Email added. Ask ${s.firstName} to tap "Forgot password?" and '
-          'enter $email.',
-        );
-      }
-    } catch (e) {
-      if (context.mounted) showMsg(context, errText(e));
-    }
-  }
-
   void _trace(BuildContext context, StudentModel s) => Navigator.push(
     context,
     MaterialPageRoute(builder: (_) => StudentTraceScreen(uid: s.uid)),
@@ -395,16 +359,11 @@ class UserManagementPage extends StatelessWidget {
         onSelected: (v) {
           if (v == 'trace') _trace(context, s);
           if (v == 'suspend') _suspend(context, s);
-          if (v == 'email') _linkEmail(context, s);
         },
         itemBuilder: (_) => [
           const PopupMenuItem(
             value: 'trace',
             child: Text('View activity & data'),
-          ),
-          const PopupMenuItem(
-            value: 'email',
-            child: Text('Add login email (older account)'),
           ),
           PopupMenuItem(
             value: 'suspend',
@@ -1880,27 +1839,25 @@ class SystemSettingsPage extends StatelessWidget {
   final AdminData data;
   const SystemSettingsPage({super.key, required this.data});
 
-  Future<void> _revoke(BuildContext context, Map<String, dynamic> a) async {
-    final reason = await promptText(
+  /// One-time Super Admin setup (needs the server's setup secret). Only
+  /// works while no Super Admin exists; the server checks everything.
+  Future<void> _becomeSuper(BuildContext context) async {
+    final secret = await promptText(
       context,
-      title: 'Revoke admin access?',
+      title: 'Set up the Super Admin',
       message:
-          '${a['fullName'] ?? a['email'] ?? 'This administrator'} will lose '
-          'access to the admin console immediately. Their login remains but '
-          'opens no admin screens.',
-      hint: 'Reason (e.g. term ended, left the office)',
-      confirm: 'Revoke access',
-      danger: true,
+          'Only for the first Super Admin. Enter the setup secret kept by '
+          'the system owner (ADMIN_BOOTSTRAP_SECRET on the server). It stops '
+          'working once a Super Admin exists.',
+      hint: 'Setup secret',
+      confirm: 'Make me Super Admin',
     );
-    if (reason == null || !context.mounted) return;
+    if (secret == null || !context.mounted) return;
     await _guard(
       context,
-      () => FirestoreService.instance.revokeAdmin(
-        '${a['uid']}',
-        adminId: data.adminUid,
-        reason: reason,
-      ),
-      'Admin access revoked.',
+      () => AdminService.instance.bootstrap(secret),
+      'You are now the Super Admin. Open Admin Management to invite '
+          'administrators.',
     );
   }
 
@@ -1958,8 +1915,9 @@ class SystemSettingsPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Remove access as soon as someone leaves USG/OSA. You cannot '
-                  'revoke yourself, so one admin always remains.',
+                  'The Super Admin invites administrators and deactivates '
+                  'them in Admin Management as soon as someone leaves '
+                  'USG/OSA.',
                   style: TextStyle(color: AppColors.textMuted, fontSize: 13),
                 ),
                 if (snap.hasError) ErrorState(snap.error!),
@@ -1972,16 +1930,28 @@ class SystemSettingsPage extends StatelessWidget {
                       '${a['office'] ?? ''} · ${a['email'] ?? ''}',
                       overflow: TextOverflow.ellipsis,
                     ),
-                    trailing: a['uid'] == data.adminUid
-                        ? const Pill('You', AppColors.primary)
-                        : TextButton(
-                            style: TextButton.styleFrom(
-                              foregroundColor: AppColors.danger,
-                            ),
-                            onPressed: () => _revoke(context, a),
-                            child: const Text('Revoke'),
-                          ),
+                    trailing: Wrap(
+                      spacing: 6,
+                      children: [
+                        if (a['role'] == AdminService.superAdmin)
+                          const Pill('Super Admin', AppColors.purple),
+                        if (a['uid'] == data.adminUid)
+                          const Pill('You', AppColors.primary),
+                      ],
+                    ),
                   ),
+                if (!admins.any(
+                  (a) =>
+                      a['uid'] == data.adminUid &&
+                      a['role'] == AdminService.superAdmin,
+                )) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _becomeSuper(context),
+                    icon: const Icon(Icons.verified_user_outlined),
+                    label: const Text('First-time Super Admin setup'),
+                  ),
+                ],
               ],
             ),
           );
