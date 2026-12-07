@@ -12,8 +12,8 @@ import 'admin_pages.dart' show AdminPage;
 import 'admin_tabs.dart';
 
 /// Security monitoring for USG/OSA: every admin decision (immutable audit
-/// log) and every account sign-in / sign-out / password change, with the
-/// patterns worth a closer look flagged automatically.
+/// log) and every account sign-in / failed sign-in / sign-out / password
+/// change, with the patterns worth a closer look flagged automatically.
 class ActivityLogPage extends StatefulWidget {
   final AdminData data;
   const ActivityLogPage({super.key, required this.data});
@@ -61,6 +61,24 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
     return 'Admin ${(uid ?? '').length > 6 ? uid!.substring(0, 6) : uid}';
   }
 
+  /// The account an activity entry is about. A failed sign-in for an email
+  /// with no account shows the masked email the server kept.
+  String _account(Map<String, dynamic> a) => a['uid'] == null
+      ? 'No account (${a['emailHint'] ?? 'unknown email'})'
+      : _who('${a['uid']}');
+
+  static int _at(Map<String, dynamic> a) => ((a['at'] ?? 0) as num).toInt();
+
+  static String _reason(Map<String, dynamic> a) => switch (a['reason']) {
+    'disabled' => 'account disabled',
+    'too_many' => 'too many tries, blocked for a while',
+    _ => 'wrong password',
+  };
+
+  static String _event(Map<String, dynamic> a) => a['type'] == 'sign_in_failed'
+      ? '${activityLabel('sign_in_failed')} (${_reason(a)})'
+      : activityLabel('${a['type']}');
+
   String _target(Map<String, dynamic> l) {
     final id = '${l['targetId'] ?? ''}';
     switch (l['targetType']) {
@@ -79,14 +97,20 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
   /// Patterns worth reviewing in the last 24 hours.
   List<(String, String)> _flags(List<Map<String, dynamic>> activity) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final recent = activity.where(
-      (a) => now - ((a['at'] ?? 0) as num).toInt() < _day,
-    );
+    final recent = activity.where((a) => now - _at(a) < _day);
     final signIns = <String, int>{};
     final platforms = <String, Set<String>>{};
+    final failed = <String, int>{};
+    final failedFrom = <String, Set<String>>{};
     final out = <(String, String)>[];
     for (final a in recent) {
       final uid = '${a['uid']}';
+      if (a['type'] == 'sign_in_failed') {
+        final who = _account(a);
+        failed[who] = (failed[who] ?? 0) + 1;
+        failedFrom.putIfAbsent('${a['source']}', () => {}).add(who);
+        continue;
+      }
       if (a['type'] == 'sign_in') {
         signIns[uid] = (signIns[uid] ?? 0) + 1;
         platforms.putIfAbsent(uid, () => {}).add('${a['platform']}');
@@ -100,6 +124,19 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
     }
     signIns.forEach((uid, n) {
       if (n >= 10) out.add(('$n sign-ins in 24 hours', _who(uid)));
+    });
+    // Possible password guessing on one account.
+    failed.forEach((who, n) {
+      if (n >= 5) out.add(('$n failed sign-ins in 24 hours', who));
+    });
+    // One network trying many different accounts.
+    failedFrom.forEach((source, accounts) {
+      if (accounts.length >= 3) {
+        out.add((
+          'Failed sign-ins on ${accounts.length} accounts from one network',
+          accounts.take(3).join(', ') + (accounts.length > 3 ? ', …' : ''),
+        ));
+      }
     });
     platforms.forEach((uid, p) {
       if (p.length >= 3) {
@@ -132,8 +169,10 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
         return AdminPage(
           subtitle:
               'Admin decisions are recorded automatically and cannot be '
-              'edited or deleted. Account activity shows sign-ins, sign-outs '
-              'and password changes (latest 500).',
+              'edited or deleted. Account activity shows sign-ins, failed '
+              'sign-ins, sign-outs and password changes (latest 500). A failed '
+              'sign-in is reported by the app and means someone typed a wrong '
+              'password; it is not proof of an attack on its own.',
           children: [
             ResponsiveGrid(
               minItemWidth: 220,
@@ -151,6 +190,14 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
                       '${activity.where((a) => a['type'] == 'sign_in' && DateTime.now().millisecondsSinceEpoch - ((a['at'] ?? 0) as num).toInt() < _day).length}',
                   label: 'Sign-ins in 24 hours',
                   color: AppColors.info,
+                  onTap: () => setState(() => _view = 1),
+                ),
+                DashStatCard(
+                  icon: Icons.gpp_maybe_outlined,
+                  value:
+                      '${activity.where((a) => a['type'] == 'sign_in_failed' && DateTime.now().millisecondsSinceEpoch - _at(a) < _day).length}',
+                  label: 'Failed sign-ins in 24 hours',
+                  color: AppColors.warning,
                   onTap: () => setState(() => _view = 1),
                 ),
                 DashStatCard(
@@ -278,24 +325,25 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
                 key: const ValueKey('activity'),
                 items: activity,
                 searchHint: 'Search Student ID or name',
-                search: (a, q) => _who('${a['uid']}').toLowerCase().contains(q),
+                search: (a, q) => _account(a).toLowerCase().contains(q),
                 filters: [
                   ('All', (a) => true),
                   ('Sign-ins', (a) => a['type'] == 'sign_in'),
+                  ('Failed sign-ins', (a) => a['type'] == 'sign_in_failed'),
                   ('Password changes', (a) => a['type'] == 'password_change'),
                   ('Admins', (a) => a['role'] == 'admin'),
                 ],
                 columns: const ['When', 'Account', 'Event', 'Device'],
                 cells: (a) => [
                   DataCell(Text(fmtDateTime(((a['at'] ?? 0) as num).toInt()))),
-                  DataCell(Text(_who('${a['uid']}'))),
+                  DataCell(Text(_account(a))),
                   DataCell(
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(activityIcon('${a['type']}'), size: 16),
                         const SizedBox(width: 6),
-                        Text(activityLabel('${a['type']}')),
+                        Text(_event(a)),
                       ],
                     ),
                   ),
@@ -311,7 +359,7 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${activityLabel('${a['type']}')} · ${_who('${a['uid']}')}',
+                              '${_event(a)} · ${_account(a)}',
                               style: const TextStyle(fontWeight: FontWeight.w700),
                             ),
                             Text(

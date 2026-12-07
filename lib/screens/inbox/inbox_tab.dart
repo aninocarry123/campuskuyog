@@ -52,13 +52,34 @@ class _InboxTabState extends State<InboxTab> {
   }
 }
 
-class ConversationList extends StatelessWidget {
+class ConversationList extends StatefulWidget {
   final String uid;
   const ConversationList({super.key, required this.uid});
 
   @override
+  State<ConversationList> createState() => _ConversationListState();
+}
+
+class _ConversationListState extends State<ConversationList> {
+  // Made once, not on every rebuild of the inbox (that re-subscribed and
+  // flashed the loading skeleton).
+  late Stream<List<ChatThread>> _chats = SocialService.instance.watchChats(
+    widget.uid,
+  );
+
+  @override
+  void didUpdateWidget(ConversationList old) {
+    super.didUpdateWidget(old);
+    if (old.uid != widget.uid) {
+      _chats = SocialService.instance.watchChats(widget.uid);
+    }
+  }
+
+  String get uid => widget.uid;
+
+  @override
   Widget build(BuildContext context) => StreamBuilder<List<ChatThread>>(
-    stream: SocialService.instance.watchChats(uid),
+    stream: _chats,
     builder: (context, snap) {
       final g = Responsive.gutter(context);
       if (snap.hasError) {

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../models/social_models.dart';
 import '../../services/auth_service.dart';
@@ -32,45 +35,96 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _text = TextEditingController();
   final _scroll = ScrollController();
-  late final String _me =
-      widget.meUid ?? AuthService.instance.currentUser!.uid;
-  bool _sending = false;
+  final _focus = FocusNode();
+  late final String _me = widget.meUid ?? AuthService.instance.currentUser!.uid;
+
+  // Made once per screen (and again on Retry), never on rebuild: a new
+  // stream on every rebuild flashed the spinner and lost the scroll spot.
+  late Stream<List<ChatMessage>> _messages;
+  late Stream<ChatThread?> _thread;
+  List<ChatMessage> _latest = const [];
   int _lastCount = 0;
+  int _seenUpTo = 0;
+  bool _slow = false;
+  Timer? _slowTimer;
 
   @override
   void initState() {
     super.initState();
+    _listen();
+    _focus.onKeyEvent = _onKey;
     SocialService.instance.markChatRead(widget.chatId, _me);
     PushService.instance.enterChat(widget.chatId);
   }
 
+  void _listen() {
+    _messages = SocialService.instance.watchMessages(widget.chatId);
+    _thread = SocialService.instance.watchChat(widget.chatId);
+    _slow = false;
+    _slowTimer?.cancel();
+    // Offline with nothing saved on the phone: say so instead of spinning.
+    _slowTimer = Timer(const Duration(seconds: 12), () {
+      if (mounted && _lastCount == 0 && _latest.isEmpty) {
+        setState(() => _slow = true);
+      }
+    });
+  }
+
+  void _retry() => setState(_listen);
+
   @override
   void dispose() {
+    _slowTimer?.cancel();
     PushService.instance.leaveChat(widget.chatId);
-    SocialService.instance.markChatRead(widget.chatId, _me);
+    SocialService.instance.markChatRead(
+      widget.chatId,
+      _me,
+      seenUpTo: _seenUpTo,
+    );
     _text.dispose();
     _scroll.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
-  Future<void> _send() async {
-    final t = _text.text.trim();
-    if (t.isEmpty || _sending) return;
-    setState(() => _sending = true);
-    try {
-      await SocialService.instance.sendMessage(
-        chatId: widget.chatId,
-        senderId: _me,
-        toUid: widget.otherUid,
-        text: t,
-      );
-      _text.clear();
-      _toBottom();
-    } catch (e) {
-      if (mounted) showMsg(context, errText(e));
-    } finally {
-      if (mounted) setState(() => _sending = false);
+  /// Enter sends on a computer keyboard; Shift+Enter starts a new line.
+  /// Phone keyboards insert a new line and the Send button sends.
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (e is KeyDownEvent &&
+        (e.logicalKey == LogicalKeyboardKey.enter ||
+            e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+        !HardwareKeyboard.instance.isShiftPressed) {
+      _send();
+      return KeyEventResult.handled;
     }
+    return KeyEventResult.ignored;
+  }
+
+  /// Shows the message at once and clears the box; the save finishes in
+  /// the background (also offline). Clearing first means a double tap or a
+  /// repeated Enter finds an empty box, so nothing is sent twice.
+  void _send() {
+    final t = _text.text.trim();
+    if (t.isEmpty) return;
+    _text.clear();
+    final last = _latest.isEmpty ? null : _latest.last;
+    SocialService.instance
+        .sendMessage(
+          chatId: widget.chatId,
+          senderId: _me,
+          toUid: widget.otherUid,
+          text: t,
+          messageId: SocialService.instance.newMessageId(widget.chatId),
+          firstInBurst: last == null || last.senderId != _me,
+          errandNumber: widget.title.split(' · ').first,
+        )
+        .catchError((Object e) {
+          if (!mounted) return;
+          // Give the text back so it can be sent again.
+          if (_text.text.trim().isEmpty) _text.text = t;
+          showMsg(context, 'Message not sent. ${errText(e)}');
+        });
+    _toBottom();
   }
 
   /// The list is bottom-anchored (`reverse: true`), so offset 0 is the
@@ -89,13 +143,70 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  /// Called for every new list of messages (not on other rebuilds).
+  void _onMessages(List<ChatMessage> msgs) {
+    _latest = msgs;
+    if (msgs.length == _lastCount) return;
+    final grew = msgs.length > _lastCount;
+    _lastCount = msgs.length;
+    if (msgs.isEmpty) return;
+    for (final m in msgs) {
+      if (m.createdAt > _seenUpTo) _seenUpTo = m.createdAt;
+    }
+    SocialService.instance.markChatRead(
+      widget.chatId,
+      _me,
+      seenUpTo: _seenUpTo,
+    );
+    // Follow new messages only when they are mine or the reader is already
+    // at the bottom; never yank someone who scrolled up to read history.
+    if (grew && (msgs.last.senderId == _me || _nearBottom)) _toBottom();
+  }
+
   /// A timestamp separates messages more than 10 minutes apart.
   static bool _startsTimeBlock(List<ChatMessage> msgs, int i) =>
-      i == 0 || msgs[i].createdAt - msgs[i - 1].createdAt > 600000;
+      i == 0 || msgs[i].at - msgs[i - 1].at > 600000;
 
   /// A new bubble group starts on a sender change or a timestamp.
   static bool _startsGroup(List<ChatMessage> msgs, int i) =>
       _startsTimeBlock(msgs, i) || msgs[i].senderId != msgs[i - 1].senderId;
+
+  /// "Sending…", "Sent" or "Seen" under my latest message, like Messenger.
+  String? _status(List<ChatMessage> msgs, int i, ChatThread? chat) {
+    final m = msgs[i];
+    if (m.senderId != _me) return null;
+    if (m.pending) return 'Sending…';
+    if (i != msgs.length - 1) return null;
+    final seen = chat?.readAt[widget.otherUid] ?? 0;
+    return seen >= m.createdAt ? 'Seen' : 'Sent';
+  }
+
+  Widget _list(List<ChatMessage> msgs) => StreamBuilder<ChatThread?>(
+    stream: _thread,
+    builder: (context, tSnap) {
+      final chat = tSnap.data;
+      return ListView.builder(
+        controller: _scroll,
+        reverse: true,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        itemCount: msgs.length,
+        itemBuilder: (context, r) {
+          final i = msgs.length - 1 - r;
+          final m = msgs[i];
+          return _MessageRow(
+            key: ValueKey(m.id),
+            message: m,
+            mine: m.senderId == _me,
+            showTime: _startsTimeBlock(msgs, i),
+            firstInGroup: _startsGroup(msgs, i),
+            lastInGroup: i == msgs.length - 1 || _startsGroup(msgs, i + 1),
+            status: _status(msgs, i, chat),
+          );
+        },
+      );
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -127,24 +238,53 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           Expanded(
             child: StreamBuilder<List<ChatMessage>>(
-              stream: SocialService.instance.watchMessages(widget.chatId),
+              stream: _messages,
               builder: (context, snap) {
                 if (snap.hasError) {
-                  return Center(child: Text(errText(snap.error!)));
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            "Couldn't load messages. ${errText(snap.error!)}",
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: _retry,
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: const Text('Try again'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
                 }
-                if (!snap.hasData) return const Loading();
+                if (!snap.hasData) {
+                  return Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(),
+                        if (_slow) ...[
+                          const SizedBox(height: 16),
+                          const Text(
+                            'Still connecting. Check your internet.',
+                            style: TextStyle(color: AppColors.textMuted),
+                          ),
+                          TextButton(
+                            onPressed: _retry,
+                            child: const Text('Try again'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }
                 final msgs = snap.data!; // oldest → newest
-                if (msgs.length != _lastCount) {
-                  final grew = msgs.length > _lastCount;
-                  _lastCount = msgs.length;
-                  SocialService.instance.markChatRead(widget.chatId, _me);
-                  // Follow new messages only when they are mine or the
-                  // reader is already at the bottom; never yank someone
-                  // who scrolled up to read history.
-                  if (grew && (msgs.last.senderId == _me || _nearBottom)) {
-                    _toBottom();
-                  }
-                }
+                _onMessages(msgs);
                 if (msgs.isEmpty) {
                   return const EmptyState(
                     icon: Icons.forum_outlined,
@@ -157,27 +297,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 // `reverse` only anchors the list to the bottom edge (like
                 // Messenger): the conversation still reads oldest at the top
                 // to newest at the bottom, and it opens on the latest message.
-                return ListView.builder(
-                  controller: _scroll,
-                  reverse: true,
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                  itemCount: msgs.length,
-                  itemBuilder: (context, r) {
-                    final i = msgs.length - 1 - r;
-                    final m = msgs[i];
-                    final showTime = _startsTimeBlock(msgs, i);
-                    return _MessageRow(
-                      message: m,
-                      mine: m.senderId == _me,
-                      showTime: showTime,
-                      firstInGroup: _startsGroup(msgs, i),
-                      lastInGroup:
-                          i == msgs.length - 1 || _startsGroup(msgs, i + 1),
-                    );
-                  },
-                );
+                return _list(msgs);
               },
             ),
           ),
@@ -190,15 +310,18 @@ class _ChatScreenState extends State<ChatScreen> {
                 border: Border(top: BorderSide(color: AppColors.border)),
               ),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _text,
+                      focusNode: _focus,
                       minLines: 1,
-                      maxLines: 4,
+                      maxLines: 5,
                       maxLength: 1000,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
+                      textCapitalization: TextCapitalization.sentences,
                       decoration: const InputDecoration(
                         hintText: 'Type a message',
                         counterText: '',
@@ -207,10 +330,13 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: 'Send',
-                    onPressed: _sending ? null : _send,
-                    icon: const Icon(Icons.send_rounded),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _text,
+                    builder: (context, v, _) => IconButton.filled(
+                      tooltip: 'Send',
+                      onPressed: v.text.trim().isEmpty ? null : _send,
+                      icon: const Icon(Icons.send_rounded),
+                    ),
                   ),
                 ],
               ),
@@ -232,12 +358,17 @@ class _MessageRow extends StatelessWidget {
   final bool firstInGroup;
   final bool lastInGroup;
 
+  /// "Sending…", "Sent" or "Seen" (my messages only).
+  final String? status;
+
   const _MessageRow({
+    super.key,
     required this.message,
     required this.mine,
     required this.showTime,
     required this.firstInGroup,
     required this.lastInGroup,
+    this.status,
   });
 
   @override
@@ -264,7 +395,7 @@ class _MessageRow extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(top: 14, bottom: 6),
             child: Text(
-              fmtDateTime(message.createdAt),
+              fmtDateTime(message.at),
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 11.5,
@@ -285,7 +416,11 @@ class _MessageRow extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: 420),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: mine ? AppColors.primary : Colors.white,
+                color: mine
+                    ? AppColors.primary.withValues(
+                        alpha: message.pending ? 0.7 : 1,
+                      )
+                    : Colors.white,
                 borderRadius: radius,
                 border: mine ? null : Border.all(color: AppColors.border),
               ),
@@ -299,6 +434,15 @@ class _MessageRow extends StatelessWidget {
             ),
           ),
         ),
+        if (status != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 3, right: 4),
+            child: Text(
+              status!,
+              textAlign: TextAlign.right,
+              style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+            ),
+          ),
       ],
     );
   }
@@ -324,7 +468,10 @@ Future<void> openChatById(
         builder: (_) => ChatScreen(
           chatId: c.id,
           title: '${c.errandNumber} · ${c.errandTitle}',
-          otherUid: c.participants.firstWhere((p) => p != uid, orElse: () => ''),
+          otherUid: c.participants.firstWhere(
+            (p) => p != uid,
+            orElse: () => '',
+          ),
         ),
       ),
     );

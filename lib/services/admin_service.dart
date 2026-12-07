@@ -136,6 +136,25 @@ class AdminService {
     'code': code.trim(),
   }, signedIn: false);
 
+  /// Tells the server a login failed, so the account owner and USG/OSA can
+  /// see password-guessing attempts. Never sends the password. Best effort:
+  /// any error is ignored so the login screen is never slowed or blocked.
+  Future<void> reportFailedSignIn({
+    required String email,
+    required String reason,
+    required String role,
+    required String platform,
+  }) async {
+    try {
+      await _call('signInFailed', {
+        'email': email.trim(),
+        'reason': reason,
+        'role': role,
+        'platform': platform,
+      }, signedIn: false);
+    } catch (_) {}
+  }
+
   /// One-time Super Admin setup with the server secret.
   Future<void> bootstrap(String secret) async {
     await _call('bootstrap', {'secret': secret.trim()});

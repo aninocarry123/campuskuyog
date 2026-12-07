@@ -339,6 +339,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
 
 String activityLabel(String type) => switch (type) {
   'sign_in' => 'Signed in',
+  'sign_in_failed' => 'Failed sign-in attempt',
   'sign_out' => 'Signed out',
   'password_change' => 'Password changed',
   'profile_update' => 'Profile updated',
@@ -347,6 +348,7 @@ String activityLabel(String type) => switch (type) {
 
 IconData activityIcon(String type) => switch (type) {
   'sign_in' => Icons.login_rounded,
+  'sign_in_failed' => Icons.gpp_maybe_outlined,
   'sign_out' => Icons.logout_rounded,
   'password_change' => Icons.key_rounded,
   _ => Icons.edit_outlined,

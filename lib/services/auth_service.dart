@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/student_model.dart';
 import '../utils/app_constants.dart';
+import 'admin_service.dart';
 import 'firestore_service.dart';
 import 'push_service.dart';
 
@@ -141,6 +144,47 @@ class AuthService {
     return cred;
   }
 
+  /// Firebase sign-in. A wrong password, disabled account or too many tries
+  /// is reported to the server in the background (without the password) so
+  /// the owner and USG/OSA can spot password guessing.
+  Future<UserCredential> _signIn(
+    String email,
+    String password, {
+    required String role,
+  }) async {
+    try {
+      return await _auth.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      final reason = failedSignInReason(e.code);
+      if (reason != null && email.contains('@')) {
+        unawaited(
+          AdminService.instance.reportFailedSignIn(
+            email: email,
+            reason: reason,
+            role: role,
+            platform: FirestoreService.platformName,
+          ),
+        );
+      }
+      rethrow;
+    }
+  }
+
+  /// The server's name for a failed login, or null when the error is not
+  /// a login failure (for example no internet).
+  static String? failedSignInReason(String code) => switch (code) {
+    'wrong-password' ||
+    'invalid-credential' ||
+    'invalid-login-credentials' ||
+    'user-not-found' => 'wrong_password',
+    'user-disabled' => 'disabled',
+    'too-many-requests' => 'too_many',
+    _ => null,
+  };
+
   /// Logs a student in with their email and password. A Student ID is not
   /// a login: it is only used to check eligibility at registration.
   Future<void> loginStudent(String email, String password) async {
@@ -148,10 +192,7 @@ class AuthService {
     if (!v.contains('@')) {
       throw StateError('Enter a valid email address');
     }
-    final cred = await _auth.signInWithEmailAndPassword(
-      email: v,
-      password: password,
-    );
+    final cred = await _signIn(v, password, role: 'student');
     final uid = cred.user!.uid;
     final doc = await _db.collection('students').doc(uid).get();
     if (!doc.exists) {
@@ -316,10 +357,7 @@ class AuthService {
   // ---------- Admins ----------
 
   Future<void> loginAdmin(String email, String password) async {
-    final cred = await _auth.signInWithEmailAndPassword(
-      email: email.trim(),
-      password: password,
-    );
+    final cred = await _signIn(email.trim(), password, role: 'admin');
     final doc = await _db.collection('admins').doc(cred.user!.uid).get();
     if (!doc.exists) {
       await _auth.signOut();

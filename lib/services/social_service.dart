@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../models/errand_model.dart';
 import '../models/social_models.dart';
+
 import 'dart:async';
 
 import '../utils/app_constants.dart';
@@ -123,34 +124,75 @@ class SocialService {
               ..sort((a, b) => b.lastAt.compareTo(a.lastAt)),
       );
 
+  /// The chat document itself (who has read up to when), live.
+  Stream<ChatThread?> watchChat(String chatId) => _chats
+      .doc(chatId)
+      .snapshots()
+      .map(
+        (d) => d.data() == null ? null : ChatThread.fromMap(d.id, d.data()!),
+      );
+
+  /// The latest 200 messages, oldest first, live. Messages still on their
+  /// way from this phone are included (marked pending), so a sent message
+  /// shows at once, also offline.
   Stream<List<ChatMessage>> watchMessages(String chatId) => _chats
       .doc(chatId)
       .collection('messages')
       .orderBy('createdAt')
       .limitToLast(200)
-      .snapshots()
+      .snapshots(includeMetadataChanges: true)
       .map(
-        (s) => s.docs.map((d) => ChatMessage.fromMap(d.id, d.data())).toList(),
+        (s) =>
+            s.docs
+                .map(
+                  (d) => ChatMessage.fromMap(
+                    d.id,
+                    d.data(),
+                    pending: d.metadata.hasPendingWrites,
+                  ),
+                )
+                .toList()
+              ..sort(ChatMessage.compare),
       );
 
+  /// A new message id, made on the phone. Sending twice with the same id
+  /// cannot create two messages.
+  String newMessageId(String chatId) =>
+      _chats.doc(chatId).collection('messages').doc().id;
+
+  /// Saves a message and updates the chat preview in one write. The write
+  /// starts before this returns, so the message shows at once; the future
+  /// completes when the server has it (it fails if the server refuses it).
+  /// [firstInBurst] and [errandNumber] come from the open chat screen;
+  /// without them the chat is read first.
   Future<void> sendMessage({
     required String chatId,
     required String senderId,
     required String toUid,
     required String text,
+    String? messageId,
+    bool? firstInBurst,
+    String? errandNumber,
   }) async {
     final t = text.trim();
     if (t.isEmpty) return;
     final now = _now;
-    // Notify once per burst (when the other person spoke last or never).
-    final prev = (await _chats.doc(chatId).get()).data();
-    final firstInBurst = prev == null || prev['lastSender'] != senderId;
+    var number = errandNumber;
+    var first = firstInBurst;
+    if (first == null) {
+      // Notify once per burst (when the other person spoke last or never).
+      final prev = (await _chats.doc(chatId).get()).data();
+      first = prev == null || prev['lastSender'] != senderId;
+      number ??= prev?['errandNumber'] as String?;
+    }
+    final body = t.length > 1000 ? t.substring(0, 1000) : t;
     final batch = _db.batch();
-    final msgRef = _chats.doc(chatId).collection('messages').doc();
+    final msgRef = _chats.doc(chatId).collection('messages').doc(messageId);
     batch.set(msgRef, {
       'senderId': senderId,
-      'text': t.length > 1000 ? t.substring(0, 1000) : t,
+      'text': body,
       'createdAt': now,
+      'sentAt': FieldValue.serverTimestamp(),
     });
     batch.update(_chats.doc(chatId), {
       'lastMessage': t.length > 80 ? '${t.substring(0, 80)}…' : t,
@@ -162,20 +204,31 @@ class SocialService {
     // Only a saved message is pushed (a failed commit throws above). Every
     // message is pushed; the phone shows one notification per chat.
     unawaited(PushService.instance.pushMessage(chatId, msgRef.id));
-    if (firstInBurst) {
-      await notify(
-        toUid: toUid,
-        fromUid: senderId,
-        type: 'message',
-        title: 'New message · ${prev?['errandNumber'] ?? 'errand'}',
-        body: t.length > 120 ? '${t.substring(0, 120)}…' : t,
-        errandId: chatId,
+    if (first) {
+      // Never reported as a send failure: the message is already saved.
+      unawaited(
+        notify(
+          toUid: toUid,
+          fromUid: senderId,
+          type: 'message',
+          title: 'New message · ${number ?? 'errand'}',
+          body: t.length > 120 ? '${t.substring(0, 120)}…' : t,
+          errandId: chatId,
+        ),
       );
     }
   }
 
-  Future<void> markChatRead(String chatId, String uid) =>
-      _chats.doc(chatId).update({'readAt.$uid': _now}).catchError((_) {});
+  /// Records that [uid] has read the chat. [seenUpTo] is the time of the
+  /// newest message on screen: the mark never falls behind it, so a sender
+  /// whose clock runs ahead cannot leave the chat looking unread.
+  Future<void> markChatRead(String chatId, String uid, {int seenUpTo = 0}) {
+    final now = _now;
+    return _chats
+        .doc(chatId)
+        .update({'readAt.$uid': seenUpTo > now ? seenUpTo : now})
+        .catchError((_) {});
+  }
 
   // --------------------------------------------------------------- ratings
 

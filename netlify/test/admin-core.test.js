@@ -416,3 +416,40 @@ test('hash is SHA-256 hex', () => {
   assert.equal(core.hashCode('CK-AAAA-AAAA-AAAA'),
     crypto.createHash('sha256').update('campuskuyog-admin-code:CK-AAAA-AAAA-AAAA').digest('hex'));
 });
+
+// ------------------------------------------------------------- failed logins
+const activityDocs = (w) => [...w.db.data.entries()].filter(([k]) => k.startsWith('activity/')).map(([, v]) => v);
+
+test('signInFailed: saves an attempt on a real account, no password, same reply as unknown', async () => {
+  const w = world();
+  const r = await w.call('signInFailed', { email: ' Stud@Gmail.com ', reason: 'wrong_password', role: 'student', platform: 'web', password: 'Guess1234' });
+  assert.equal(r.status, 200);
+  const [a] = activityDocs(w);
+  assert.deepEqual(a, { uid: 'student00001', type: 'sign_in_failed', role: 'student', platform: 'web', reason: 'wrong_password', emailHint: null, source: 'iphash', at: NOW });
+  const unknown = await w.call('signInFailed', { email: 'nobody.here@gmail.com' });
+  assert.deepEqual(unknown, r, 'reply does not reveal whether the account exists');
+  const b = activityDocs(w)[1];
+  assert.equal(b.uid, null);
+  assert.equal(b.emailHint, 'no***@gmail.com');
+  assert.ok(!JSON.stringify(activityDocs(w)).includes('Guess1234'), 'password never stored');
+});
+
+test('signInFailed: bad input is refused or cleaned', async () => {
+  const w = world();
+  assert.equal((await w.call('signInFailed', { email: 'not-an-email' })).status, 400);
+  assert.equal((await w.call('signInFailed', {})).status, 400);
+  await w.call('signInFailed', { email: 'staff@gmail.com', reason: 'hacked', role: 'super_admin', platform: '<script>alert(1)</script>xxxxxxxxxxxxxxxx' });
+  const [a] = activityDocs(w);
+  assert.equal(a.reason, 'wrong_password');
+  assert.equal(a.role, 'student');
+  assert.ok(a.platform.length <= 20 && !/[<>()]/.test(a.platform));
+});
+
+test('signInFailed: limited per address, and per account without an error', async () => {
+  const w = world();
+  const ipLimited = await w.call('signInFailed', { email: 'stud@gmail.com' }, null, { deps: { limit: async (name) => name !== 'sign-in-failed' } });
+  assert.equal(ipLimited.status, 429);
+  const acctLimited = await w.call('signInFailed', { email: 'stud@gmail.com' }, null, { deps: { limit: async (name) => name !== 'sign-in-failed-account' } });
+  assert.equal(acctLimited.status, 200);
+  assert.equal(activityDocs(w).length, 0, 'nothing saved when limited');
+});

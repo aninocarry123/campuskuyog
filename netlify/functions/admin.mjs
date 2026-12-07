@@ -1,8 +1,9 @@
 /**
  * POST /.netlify/functions/admin
- * Authorization: Bearer <Firebase ID token>   (not needed for "redeem")
+ * Authorization: Bearer <Firebase ID token>   (not needed for "redeem"
+ *                                              and "signInFailed")
  * Body (JSON): { "action": "bootstrap" | "invite" | "list" | "revoke" |
- *                          "setStatus" | "redeem", ... }
+ *                          "setStatus" | "redeem" | "signInFailed", ... }
  *
  * Administrator accounts and invitations. Every check is in
  * lib/admin-core.js. Needs ADMIN_BOOTSTRAP_SECRET (24+ characters) in the
@@ -48,7 +49,8 @@ export default async (req, context) => {
   }
   const header = req.headers.get('authorization') || '';
   const idToken = header.startsWith('Bearer ') ? header.slice(7) : '';
-  // Counted per IP for sign-up attempts; only a short hash is stored.
+  // Counted per IP for sign-up attempts and failed-login reports; only a
+  // short hash is stored.
   const rawIp = (context && context.ip) || req.headers.get('x-nf-client-connection-ip') || 'unknown';
   const ip = crypto.createHash('sha256').update(rawIp).digest('hex').slice(0, 16);
 

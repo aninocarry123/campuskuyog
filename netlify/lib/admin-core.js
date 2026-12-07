@@ -392,7 +392,56 @@ async function redeem(req, deps) {
   return { status: 200, json: { ok: true, role: inv.role } };
 }
 
-const ACTIONS = { bootstrap, invite, list, revoke, setStatus, redeem };
+const FAIL_REASONS = ['wrong_password', 'disabled', 'too_many'];
+
+/** "jo***@gmail.com": enough for USG/OSA to recognise, not the full address. */
+function maskEmail(email) {
+  const [user, domain] = email.split('@');
+  return `${user.slice(0, 2)}***@${domain}`;
+}
+
+/**
+ * A failed login, reported by the app (not signed in) so USG/OSA can spot
+ * password guessing (security items 11-12). Saved in `activity` with type
+ * `sign_in_failed`: the account owner sees it in Security & privacy, admins
+ * in the Activity Log. Never receives or stores the password. The reply is
+ * the same whether or not the email has an account, so it cannot be used
+ * to find out who is registered. The app cannot prove a login really
+ * failed, so reports are limited per IP address and per account and only
+ * shown as "attempts", never acted on automatically.
+ */
+async function signInFailed(req, deps) {
+  if (deps.limit && !(await deps.limit('sign-in-failed', `ip:${req.ip || 'unknown'}`))) {
+    fail(429, 'Too many requests. Wait a minute and try again.');
+  }
+  const b = req.body;
+  const email = normEmail(b.email);
+  if (!EMAIL_RE.test(email) || email.length > 254) fail(400, 'Bad request');
+  const reason = FAIL_REASONS.includes(b.reason) ? b.reason : 'wrong_password';
+  const role = b.role === 'admin' ? 'admin' : 'student';
+  const platform = String(b.platform || '').replace(/[^a-zA-Z0-9 _-]/g, '').slice(0, 20);
+
+  let uid = null;
+  try {
+    uid = (await deps.auth.getUserByEmail(email)).uid;
+  } catch (e) {
+    if (e.code !== 'auth/user-not-found') throw e;
+  }
+  // One account can collect at most this many reports, however many
+  // addresses send them.
+  if (uid && deps.limit && !(await deps.limit('sign-in-failed-account', uid))) {
+    return { status: 200, json: { ok: true } };
+  }
+  await deps.db.collection('activity').doc().set({
+    uid, type: 'sign_in_failed', role, platform, reason,
+    // No account with this email: keep a masked hint, not the address.
+    emailHint: uid ? null : maskEmail(email),
+    source: req.ip || 'unknown', at: deps.now,
+  });
+  return { status: 200, json: { ok: true } };
+}
+
+const ACTIONS = { bootstrap, invite, list, revoke, setStatus, redeem, signInFailed };
 
 async function handleAdmin(req, deps) {
   try {

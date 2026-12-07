@@ -75,7 +75,9 @@ class PushService {
 
   /// The chat currently on screen; its messages are not shown as
   /// notifications while the app is open.
-  String? _activeChat;
+  /// Chats open on screen, newest last (a chat can be opened on top of
+  /// another one from a notification).
+  final List<String> _openChats = [];
 
   final _opened = StreamController<PushTarget>.broadcast();
   PushTarget? _pendingOpen;
@@ -102,7 +104,7 @@ class PushService {
   // ------------------------------------------------------------ chat focus
 
   void enterChat(String chatId) {
-    _activeChat = chatId;
+    _openChats.add(chatId);
     // Clear this chat's notification: the user is reading it now.
     if (!kIsWeb && _localReady) {
       unawaited(_local.cancel(id: 0, tag: 'chat_$chatId').catchError((_) {}));
@@ -110,10 +112,12 @@ class PushService {
   }
 
   void leaveChat(String chatId) {
-    if (_activeChat == chatId) _activeChat = null;
+    final i = _openChats.lastIndexOf(chatId);
+    if (i >= 0) _openChats.removeAt(i);
   }
 
-  String? get activeChatId => _activeChat;
+  /// The chat the user is looking at now, if any.
+  String? get activeChatId => _openChats.isEmpty ? null : _openChats.last;
 
   /// True when this phone receives real pushes, so the in-app pop-up for
   /// the same event would be a duplicate.
@@ -218,7 +222,7 @@ class PushService {
     if (!shouldShowInForeground(
       type: type,
       chatId: chatId,
-      activeChatId: _activeChat,
+      activeChatId: activeChatId,
     )) {
       return;
     }
@@ -276,7 +280,7 @@ class PushService {
     _refreshSub = null;
     _uid = null;
     _token = null;
-    _activeChat = null;
+    _openChats.clear();
     try {
       (await SharedPreferences.getInstance()).remove('push_uid');
       if (!kIsWeb && _localReady) await _local.cancelAll();

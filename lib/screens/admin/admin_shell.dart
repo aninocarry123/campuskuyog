@@ -13,6 +13,7 @@ import '../../utils/app_constants.dart';
 import '../../utils/ui.dart';
 import '../../widgets/adaptive_nav.dart';
 import '../../widgets/common.dart';
+import '../../widgets/page_fade.dart';
 import 'activity_log_page.dart';
 import 'admin_management_page.dart';
 import 'admin_pages.dart';
@@ -168,7 +169,7 @@ class _AdminShellState extends State<AdminShell> {
                       brandSubtitle: 'USG / OSA Admin',
                       selectedIndex: _tab,
                       onSelect: (i) => setState(() => _tab = i),
-                      body: KeyedSubtree(key: ValueKey(_tab), child: body),
+                      body: PageFadeIn(key: ValueKey(_tab), child: body),
                       items: [
                         for (final (i, it) in items.indexed)
                           NavItem(

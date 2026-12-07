@@ -15,6 +15,7 @@ import '../../utils/ui.dart';
 import '../../widgets/adaptive_nav.dart';
 import '../../widgets/common.dart';
 import '../../widgets/student_avatar.dart';
+import '../../widgets/page_fade.dart';
 import '../errands/errand_actions.dart';
 import '../inbox/chat_screen.dart';
 import '../inbox/inbox_tab.dart';
@@ -362,7 +363,7 @@ class _StudentShellState extends State<StudentShell> {
               'Profile',
             ),
           ],
-          body: IndexedStack(index: _tab, children: pages),
+          body: FadeIndexedStack(index: _tab, children: pages),
         );
       },
     );

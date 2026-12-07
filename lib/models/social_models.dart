@@ -1,6 +1,8 @@
 /// Notification, chat, rating and report records.
 library;
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 class AppNotification {
   final String id;
   final String toUid;
@@ -92,21 +94,53 @@ class ChatMessage {
   final String id;
   final String senderId;
   final String text;
+
+  /// When the sender's phone says it was sent (always present).
   final int createdAt;
+
+  /// When the server received it (null for older messages and for a
+  /// message that is still on its way).
+  final int? sentAt;
+
+  /// True while the message is saved on this phone only.
+  final bool pending;
 
   const ChatMessage({
     required this.id,
     required this.senderId,
     required this.text,
     required this.createdAt,
+    this.sentAt,
+    this.pending = false,
   });
 
-  factory ChatMessage.fromMap(String id, Map<String, dynamic> m) => ChatMessage(
-    id: id,
-    senderId: m['senderId'] ?? '',
-    text: m['text'] ?? '',
-    createdAt: (m['createdAt'] ?? 0).toInt(),
-  );
+  /// The time used for ordering and display: the server's clock when
+  /// known, so a phone with a wrong clock cannot reorder the chat.
+  int get at => sentAt ?? createdAt;
+
+  factory ChatMessage.fromMap(
+    String id,
+    Map<String, dynamic> m, {
+    bool pending = false,
+  }) {
+    final s = m['sentAt'];
+    return ChatMessage(
+      id: id,
+      senderId: m['senderId'] ?? '',
+      text: m['text'] ?? '',
+      createdAt: (m['createdAt'] ?? 0).toInt(),
+      sentAt: s is Timestamp ? s.millisecondsSinceEpoch : null,
+      pending: pending,
+    );
+  }
+
+  /// Oldest first; ties keep the sender's order.
+  static int compare(ChatMessage a, ChatMessage b) {
+    final c = a.at.compareTo(b.at);
+    if (c != 0) return c;
+    final d = a.createdAt.compareTo(b.createdAt);
+    return d != 0 ? d : a.id.compareTo(b.id);
+  }
 }
 
 class RatingModel {

@@ -38,6 +38,14 @@ const RULES = {
     { windowMs: MINUTE, max: 5 },
     { windowMs: HOUR, max: 30 },
   ],
+  // Failed-login reports (per IP address, then per account).
+  'sign-in-failed': [
+    { windowMs: MINUTE, max: 10 },
+    { windowMs: HOUR, max: 60 },
+  ],
+  'sign-in-failed-account': [
+    { windowMs: HOUR, max: 20 },
+  ],
 };
 
 const MESSAGE = 'Too many requests. Wait a minute and try again.';
