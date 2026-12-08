@@ -252,12 +252,12 @@ class _AttemptsInfo extends StatelessWidget {
                         'mistyped the code.',
                     confirm: 'Reset',
                   );
-                  if (!ok) return;
-                  try {
-                    await FirestoreService.instance.resetPinAttempts(errandId);
-                  } catch (e) {
-                    if (context.mounted) showMsg(context, errText(e));
-                  }
+                  if (!ok || !context.mounted) return;
+                  await runWithProgress(
+                    context,
+                    () => FirestoreService.instance.resetPinAttempts(errandId),
+                    success: 'PIN attempts reset. The runner can try again.',
+                  );
                 },
                 child: const Text('Reset attempts'),
               ),

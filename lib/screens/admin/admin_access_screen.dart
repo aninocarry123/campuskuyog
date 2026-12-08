@@ -12,9 +12,13 @@ import '../../widgets/custom_textfield.dart';
 /// code from a Super Admin invitation (checked and redeemed on the server).
 class AdminAccessScreen extends StatefulWidget {
   /// Replace [AdminService.redeem] and [AuthService.loginAdmin] in tests.
-  final Future<void> Function(String name, String email, String pass,
-          String code)?
-      redeem;
+  final Future<void> Function(
+    String name,
+    String email,
+    String pass,
+    String code,
+  )?
+  redeem;
   final Future<void> Function(String email, String pass)? login;
   const AdminAccessScreen({super.key, this.redeem, this.login});
   @override
@@ -31,8 +35,10 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
   int _tab = 0; // 0 log in, 1 sign up
   bool _loading = false;
 
-  Future<void> _login() =>
-      (widget.login ?? AuthService.instance.loginAdmin)(_email.text, _pass.text);
+  Future<void> _login() => (widget.login ?? AuthService.instance.loginAdmin)(
+    _email.text,
+    _pass.text,
+  );
 
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
@@ -88,6 +94,10 @@ class _AdminAccessScreenState extends State<AdminAccessScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 4, bottom: 12),
+              child: Center(child: BrandLogo(height: 44)),
+            ),
             Heading(
               tag: 'Admin',
               title: 'USG / OSA Admin',

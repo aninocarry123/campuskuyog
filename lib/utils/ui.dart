@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
@@ -62,6 +64,10 @@ String errText(Object e) {
         return 'The service is busy right now. Please try again later.';
     }
     return 'Something went wrong. Please try again.';
+  }
+  if (e is TimeoutException) {
+    return 'The connection is too slow or offline. Check your connection '
+        'and try again.';
   }
   // Our own validation messages (StateError / ArgumentError) are written
   // for users and shown as-is.
@@ -356,6 +362,77 @@ Color verificationColor(String v) {
       return AppColors.danger;
     default:
       return AppColors.textMuted;
+  }
+}
+
+/// Runs [job] behind a "Please wait" dialog that blocks the screen, so the
+/// action cannot be started twice, and never waits forever: after
+/// [timeout] it stops waiting and says the connection is slow. Shows
+/// [success] (if given) or the error. Returns true when the job finished.
+Future<bool> runWithProgress(
+  BuildContext context,
+  Future<void> Function() job, {
+  String? success,
+  String label = 'Please wait…',
+  Duration timeout = const Duration(seconds: 30),
+}) async {
+  final nav = Navigator.of(context, rootNavigator: true);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  var open = true;
+  unawaited(
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      useRootNavigator: true,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: Center(
+          child: Material(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2.6),
+                  ),
+                  const SizedBox(width: 16),
+                  Text(
+                    label,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() => open = false),
+  );
+  void close() {
+    if (open) {
+      open = false;
+      nav.pop();
+    }
+  }
+
+  void say(String m) => messenger
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(m)));
+
+  try {
+    await job().timeout(timeout);
+    close();
+    if (success != null) say(success);
+    return true;
+  } catch (e) {
+    close();
+    say(errText(e));
+    return false;
   }
 }
 

@@ -65,12 +65,29 @@ class _AdminShellState extends State<AdminShell> {
     AuthService.instance.currentUser?.uid ?? '',
   );
 
-  late final _errands = FirestoreService.instance.watchAllErrands();
-  late final _students = FirestoreService.instance.watchAllStudents();
-  late final _tx = FirestoreService.instance.watchAllTransactions();
-  late final _verifs = SocialService.instance.watchVerifications();
-  late final _reports = SocialService.instance.watchAllReports();
-  late final _conversions = FirestoreService.instance.watchAllConversions();
+  late Stream<List<ErrandModel>> _errands;
+  late Stream<List<StudentModel>> _students;
+  late Stream<List<TransactionModel>> _tx;
+  late Stream<List<Map<String, dynamic>>> _verifs;
+  late Stream<List<ReportModel>> _reports;
+  late Stream<List<HoursConversion>> _conversions;
+
+  /// (Re)subscribes to every list the admin pages share; "Try again"
+  /// after a failed load calls this again.
+  void _subscribe() {
+    _errands = FirestoreService.instance.watchAllErrands();
+    _students = FirestoreService.instance.watchAllStudents();
+    _tx = FirestoreService.instance.watchAllTransactions();
+    _verifs = SocialService.instance.watchVerifications();
+    _reports = SocialService.instance.watchAllReports();
+    _conversions = FirestoreService.instance.watchAllConversions();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _subscribe();
+  }
 
   // Pending submissions already seen; null until the first load, so the
   // ones waiting at sign-in do not pop up (the badge shows them).
@@ -164,7 +181,10 @@ class _AdminShellState extends State<AdminShell> {
                     body = Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
-                        child: ErrorState(err),
+                        child: ErrorState(
+                          err,
+                          onRetry: () => setState(_subscribe),
+                        ),
                       ),
                     );
                   } else if (!eSnap.hasData ||

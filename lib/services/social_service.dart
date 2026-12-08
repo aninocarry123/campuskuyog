@@ -82,12 +82,17 @@ class SocialService {
 
   Future<void> markRead(String id) => _notifs.doc(id).update({'read': true});
 
-  Future<void> markAllRead(List<AppNotification> list) {
-    final batch = _db.batch();
-    for (final n in list.where((n) => !n.read)) {
-      batch.update(_notifs.doc(n.id), {'read': true});
+  /// Marks every unread notification read, in batches of 500 (the most
+  /// one Firestore batch may hold).
+  Future<void> markAllRead(List<AppNotification> list) async {
+    final unread = list.where((n) => !n.read).toList();
+    for (var i = 0; i < unread.length; i += 500) {
+      final batch = _db.batch();
+      for (final n in unread.skip(i).take(500)) {
+        batch.update(_notifs.doc(n.id), {'read': true});
+      }
+      await batch.commit();
     }
-    return batch.commit();
   }
 
   // ------------------------------------------------------------------ chat

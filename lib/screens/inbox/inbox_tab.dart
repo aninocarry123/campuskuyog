@@ -85,7 +85,14 @@ class _ConversationListState extends State<ConversationList> {
       if (snap.hasError) {
         return ListView(
           padding: EdgeInsets.all(g),
-          children: [ErrorState(snap.error!)],
+          children: [
+            ErrorState(
+              snap.error!,
+              onRetry: () => setState(
+                () => _chats = SocialService.instance.watchChats(uid),
+              ),
+            ),
+          ],
         );
       }
       if (!snap.hasData) return const SkeletonList();
@@ -230,7 +237,11 @@ class NotificationList extends StatelessWidget {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: () => SocialService.instance.markAllRead(list),
+                onPressed: () => runWithProgress(
+                  context,
+                  () => SocialService.instance.markAllRead(list),
+                  success: 'All notifications marked as read.',
+                ),
                 icon: const Icon(Icons.done_all_rounded, size: 18),
                 label: Text('Mark $unread as read'),
               ),

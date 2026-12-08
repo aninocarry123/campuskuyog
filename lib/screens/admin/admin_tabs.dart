@@ -61,13 +61,13 @@ class AdminData {
   }
 }
 
-Future<void> _guard(BuildContext context, Future<void> Function() job) async {
-  try {
-    await job();
-  } catch (e) {
-    if (context.mounted) showMsg(context, errText(e));
-  }
-}
+/// Runs an admin action behind a "Please wait" dialog (no double taps, no
+/// endless waiting), then shows "Saved." or the error.
+Future<void> _guard(
+  BuildContext context,
+  Future<void> Function() job, [
+  String ok = 'Saved.',
+]) => runWithProgress(context, job, success: ok);
 
 // ---------------------------------------------------------------- Accounts
 
@@ -259,7 +259,11 @@ class AdminErrands extends StatelessWidget {
       ),
     );
     if (ok == true && context.mounted) {
-      await _guard(context, () => FirestoreService.instance.deleteErrand(e.id));
+      await _guard(
+        context,
+        () => FirestoreService.instance.deleteErrand(e.id),
+        'Errand ${e.number} deleted.',
+      );
     }
   }
 
@@ -356,6 +360,7 @@ class AdminErrands extends StatelessWidget {
                                     e,
                                     adminId: data.adminUid,
                                   ),
+                                  'Errand ${e.number} archived.',
                                 );
                               }
                             : null,

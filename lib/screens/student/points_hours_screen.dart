@@ -56,10 +56,18 @@ class PointsHoursScreen extends StatefulWidget {
 
 class _PointsHoursScreenState extends State<PointsHoursScreen> {
   final _fs = FirestoreService.instance;
-  late final _student = _fs.watchStudentDoc(widget.uid);
-  late final _runTx = _fs.watchRunnerTransactions(widget.uid);
-  late final _paidTx = _fs.watchRequesterTransactions(widget.uid);
-  late final _conversions = _fs.watchConversions(widget.uid);
+  late var _student = _fs.watchStudentDoc(widget.uid);
+  late var _runTx = _fs.watchRunnerTransactions(widget.uid);
+  late var _paidTx = _fs.watchRequesterTransactions(widget.uid);
+  late var _conversions = _fs.watchConversions(widget.uid);
+
+  void _resubscribe() => setState(() {
+    _student = _fs.watchStudentDoc(widget.uid);
+    _runTx = _fs.watchRunnerTransactions(widget.uid);
+    _paidTx = _fs.watchRequesterTransactions(widget.uid);
+    _conversions = _fs.watchConversions(widget.uid);
+    _errands = null; // reload the errand details too
+  });
   bool _converting = false;
 
   // Paid errands whose points are being (or could not be) added to the
@@ -185,7 +193,9 @@ class _PointsHoursScreenState extends State<PointsHoursScreen> {
               stream: _paidTx,
               builder: (context, pSnap) {
                 final err = sSnap.error ?? tSnap.error ?? pSnap.error;
-                if (err != null) return ErrorState(err);
+                if (err != null) {
+                  return ErrorState(err, onRetry: _resubscribe);
+                }
                 if (!sSnap.hasData || !tSnap.hasData || !pSnap.hasData) {
                   return const SkeletonList();
                 }
@@ -198,11 +208,19 @@ class _PointsHoursScreenState extends State<PointsHoursScreen> {
                 return StreamBuilder<List<HoursConversion>>(
                   stream: _conversions,
                   builder: (context, cSnap) {
-                    if (cSnap.hasError) return ErrorState(cSnap.error!);
+                    if (cSnap.hasError) {
+                      return ErrorState(cSnap.error!, onRetry: _resubscribe);
+                    }
                     if (!cSnap.hasData) return const SkeletonList();
                     return FutureBuilder<Map<String, ErrandModel>>(
                       future: _errandsFor(tx),
                       builder: (context, eSnap) {
+                        if (eSnap.hasError) {
+                          return ErrorState(
+                            eSnap.error!,
+                            onRetry: _resubscribe,
+                          );
+                        }
                         if (!eSnap.hasData) return const SkeletonList();
                         return _body(
                           s,

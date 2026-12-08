@@ -18,7 +18,9 @@ Future<void> _run(
   String ok,
 ) async {
   try {
-    await job();
+    // Never spin forever (an offline save would otherwise wait until the
+    // connection comes back).
+    await job().timeout(const Duration(seconds: 30));
     if (context.mounted) showMsg(context, ok);
   } catch (e) {
     if (context.mounted) showMsg(context, errText(e));
@@ -296,8 +298,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                     controller: _current,
                     obscureText: true,
                     prefixIcon: Icons.lock_clock_outlined,
-                    validator: (v) =>
-                        (v ?? '').isEmpty ? 'Enter your current password' : null,
+                    validator: (v) => (v ?? '').isEmpty
+                        ? 'Enter your current password'
+                        : null,
                   ),
                   CustomTextField(
                     label: 'New password (8+ characters)',
@@ -361,16 +364,31 @@ class SecurityPrivacyScreen extends StatelessWidget {
   const SecurityPrivacyScreen({super.key, required this.uid});
 
   static const _responsibilities = [
-    (Icons.password_rounded, 'Keep your password to yourself',
-        'USG/OSA will never ask for it. Use 8+ characters with letters and numbers, not reused from other sites.'),
-    (Icons.qr_code_2_rounded, 'Show your hand-off code only at drop-off',
-        'Your QR code / PIN confirms you received the item. Never send it in chat or before you have the item.'),
-    (Icons.devices_rounded, 'Log out on shared or borrowed phones',
-        'Logging out closes every screen and stops notifications on that device.'),
-    (Icons.chat_outlined, 'Keep deals inside CampusKuyog',
-        'Do not pay up front through outside apps or share personal details beyond the errand.'),
-    (Icons.flag_outlined, 'Report anything suspicious',
-        'Fake errands, scams or sign-ins you do not recognise. Reports go only to USG/OSA.'),
+    (
+      Icons.password_rounded,
+      'Keep your password to yourself',
+      'USG/OSA will never ask for it. Use 8+ characters with letters and numbers, not reused from other sites.',
+    ),
+    (
+      Icons.qr_code_2_rounded,
+      'Show your hand-off code only at drop-off',
+      'Your QR code / PIN confirms you received the item. Never send it in chat or before you have the item.',
+    ),
+    (
+      Icons.devices_rounded,
+      'Log out on shared or borrowed phones',
+      'Logging out closes every screen and stops notifications on that device.',
+    ),
+    (
+      Icons.chat_outlined,
+      'Keep deals inside CampusKuyog',
+      'Do not pay up front through outside apps or share personal details beyond the errand.',
+    ),
+    (
+      Icons.flag_outlined,
+      'Report anything suspicious',
+      'Fake errands, scams or sign-ins you do not recognise. Reports go only to USG/OSA.',
+    ),
   ];
 
   static const _protection = [
@@ -873,23 +891,19 @@ class MyReportsScreen extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Pill(
-                          switch (r.type) {
-                            'dispute' => 'Dispute',
-                            'errand' => 'Errand report',
-                            'security' => 'Security',
-                            _ => 'Report',
-                          },
-                          AppColors.danger,
-                        ),
+                        Pill(switch (r.type) {
+                          'dispute' => 'Dispute',
+                          'errand' => 'Errand report',
+                          'security' => 'Security',
+                          _ => 'Report',
+                        }, AppColors.danger),
                         const SizedBox(width: 8),
                         Pill(
                           r.isUnderReview
                               ? 'Under review'
-                              : r.status[0].toUpperCase() + r.status.substring(1),
-                          r.needsAction
-                              ? AppColors.warning
-                              : AppColors.success,
+                              : r.status[0].toUpperCase() +
+                                    r.status.substring(1),
+                          r.needsAction ? AppColors.warning : AppColors.success,
                         ),
                         const Spacer(),
                         Text(

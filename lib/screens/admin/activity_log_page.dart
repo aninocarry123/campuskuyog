@@ -22,8 +22,13 @@ class ActivityLogPage extends StatefulWidget {
 }
 
 class _ActivityLogPageState extends State<ActivityLogPage> {
-  late final _logs = FirestoreService.instance.watchAdminLogs();
-  late final _activity = FirestoreService.instance.watchAllActivity();
+  late var _logs = FirestoreService.instance.watchAdminLogs();
+  late var _activity = FirestoreService.instance.watchAllActivity();
+
+  void _resubscribe() => setState(() {
+    _logs = FirestoreService.instance.watchAdminLogs();
+    _activity = FirestoreService.instance.watchAllActivity();
+  });
   int _view = 0;
 
   static const _day = 24 * 60 * 60 * 1000;
@@ -197,7 +202,9 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
       stream: _logs,
       builder: (context, lSnap) {
         final err = aSnap.error ?? lSnap.error;
-        if (err != null) return AdminPage(children: [ErrorState(err)]);
+        if (err != null) {
+          return AdminPage(children: [ErrorState(err, onRetry: _resubscribe)]);
+        }
         if (!aSnap.hasData || !lSnap.hasData) return const Loading();
         final activity = aSnap.data!;
         final logs = lSnap.data!;

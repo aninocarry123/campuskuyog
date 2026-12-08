@@ -23,6 +23,8 @@ class StudentTraceScreen extends StatelessWidget {
         builder: (context, sSnap) => StreamBuilder<List<ErrandModel>>(
           stream: fs.watchAllErrands(),
           builder: (context, eSnap) {
+            final err = sSnap.error ?? eSnap.error;
+            if (err != null) return ErrorState(err);
             final s = sSnap.data;
             if (s == null || !eSnap.hasData) {
               return sSnap.connectionState == ConnectionState.waiting
@@ -102,12 +104,22 @@ class StudentTraceScreen extends StatelessWidget {
                     icon: Icons.delete_outline_rounded,
                     onPressed: () async {
                       final nav = Navigator.of(context);
-                      try {
-                        await fs.eraseStudent(uid);
-                        nav.pop();
-                      } catch (e) {
-                        if (context.mounted) showMsg(context, errText(e));
-                      }
+                      final ok = await confirmDialog(
+                        context,
+                        title: 'Erase this student record?',
+                        message:
+                            'Their profile and personal details are deleted '
+                            'as they asked. This cannot be undone.',
+                        confirm: 'Erase',
+                        danger: true,
+                      );
+                      if (!ok || !context.mounted) return;
+                      final done = await runWithProgress(
+                        context,
+                        () => fs.eraseStudent(uid),
+                        success: 'Student record erased.',
+                      );
+                      if (done) nav.pop();
                     },
                   ),
                 ],

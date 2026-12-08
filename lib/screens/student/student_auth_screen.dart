@@ -97,6 +97,10 @@ class _StudentAuthScreenState extends State<StudentAuthScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 4, bottom: 12),
+              child: Center(child: BrandLogo(height: 44)),
+            ),
             Heading(
               tag: 'Student',
               title: login ? 'Welcome back' : 'Create your account',

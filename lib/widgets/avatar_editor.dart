@@ -120,12 +120,17 @@ class _AvatarEditorDialogState extends State<_AvatarEditorDialog> {
     try {
       final b64 = await _render();
       if (mounted) Navigator.pop(context, b64);
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         setState(() => _saving = false);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Could not process photo: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not process this photo. Try another photo or a smaller '
+              'one.',
+            ),
+          ),
+        );
       }
     }
   }

@@ -6,6 +6,7 @@ import '../utils/app_colors.dart';
 import '../utils/app_constants.dart';
 import '../utils/app_routes.dart';
 import '../utils/responsive.dart';
+import '../widgets/common.dart' show BrandAssets;
 import '../widgets/motion.dart';
 
 class WelcomeScreen extends StatefulWidget {
@@ -214,10 +215,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
     Positioned(
       bottom: -110,
       left: -80,
-      child: _Glow(
-        size: 280,
-        color: AppColors.accent.withValues(alpha: 0.12),
-      ),
+      child: _Glow(size: 280, color: AppColors.accent.withValues(alpha: 0.12)),
     ),
   ];
 
@@ -315,15 +313,14 @@ class _WelcomeScreenState extends State<WelcomeScreen>
 
 // ------------------------------------------------------------------ pieces
 
-typedef _Entrance =
-    Widget Function(
-      double start,
-      double end,
-      Widget child, {
-      Offset offset,
-      double scaleFrom,
-      Curve curve,
-    });
+typedef _Entrance = Widget Function(
+  double start,
+  double end,
+  Widget child, {
+  Offset offset,
+  double scaleFrom,
+  Curve curve,
+});
 
 /// "Campus" in white, "Kuyog" in the brand gold.
 class _Wordmark extends StatelessWidget {
@@ -359,7 +356,7 @@ class _Wordmark extends StatelessWidget {
   }
 }
 
-/// The running-figure logo on a frosted tile, floating above a softly
+/// The CampusKuyog symbol on a white tile, floating above a softly
 /// breathing gold halo.
 class _HeroMark extends StatelessWidget {
   final double size;
@@ -372,16 +369,9 @@ class _HeroMark extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(size * 0.32),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.white.withValues(alpha: 0.24),
-            Colors.white.withValues(alpha: 0.06),
-          ],
-        ),
+        color: Colors.white,
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.32),
+          color: Colors.white.withValues(alpha: 0.6),
           width: 1.2,
         ),
         boxShadow: [
@@ -392,10 +382,11 @@ class _HeroMark extends StatelessWidget {
           ),
         ],
       ),
-      child: Icon(
-        Icons.directions_run_rounded,
-        color: AppColors.accent,
-        size: size * 0.58,
+      padding: EdgeInsets.all(size * 0.14),
+      child: Image.asset(
+        BrandAssets.symbol,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
         semanticLabel: '${AppConstants.appName} logo',
       ),
     );

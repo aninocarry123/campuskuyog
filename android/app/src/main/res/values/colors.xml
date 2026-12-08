@@ -2,4 +2,5 @@
 <resources>
     <!-- CampusKuyog deep green (AppColors.primary), used to tint notifications. -->
     <color name="notification_color">#125B53</color>
+	<color name="ic_launcher_background">#E6F6F3</color>
 </resources>

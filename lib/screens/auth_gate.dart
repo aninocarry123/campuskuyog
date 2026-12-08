@@ -33,9 +33,8 @@ class AuthGate extends StatelessWidget {
   static void _closeProtectedScreens(BuildContext context) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!context.mounted) return;
-      Navigator.of(
-        context,
-      ).popUntil((r) => r.isFirst || _public.contains(r.settings.name));
+      Navigator.of(context)
+          .popUntil((r) => r.isFirst || _public.contains(r.settings.name));
     });
   }
 
@@ -78,6 +77,32 @@ class AuthGate extends StatelessWidget {
         return StreamBuilder<bool>(
           stream: AuthService.instance.watchIsAdmin(user.uid),
           builder: (context, adminSnap) {
+            // A failed check (offline on first start, a refused read) must
+            // not leave a spinner with no way out.
+            if (adminSnap.hasError) {
+              return Scaffold(
+                body: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ErrorState(adminSnap.error!),
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            onPressed: () => AuthService.instance.logout(),
+                            icon: const Icon(Icons.logout_rounded),
+                            label: const Text('Log out'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
             if (!adminSnap.hasData) return const Scaffold(body: Loading());
             final admin = adminSnap.data!;
             return IdleTimeout(

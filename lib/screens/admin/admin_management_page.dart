@@ -166,12 +166,7 @@ class _AdminManagementPageState extends State<AdminManagementPage> {
         future: _data,
         builder: (context, snap) {
           if (snap.hasError) {
-            return Column(
-              children: [
-                ErrorState(snap.error!),
-                TextButton(onPressed: _refresh, child: const Text('Try again')),
-              ],
-            );
+            return ErrorState(snap.error!, onRetry: _refresh);
           }
           if (!snap.hasData) return const Loading();
           return _lists(snap.data!);

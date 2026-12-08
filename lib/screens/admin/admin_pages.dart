@@ -58,18 +58,13 @@ class AdminPage extends StatelessWidget {
   }
 }
 
+/// Runs an admin action behind a "Please wait" dialog (no double taps, no
+/// endless waiting), then shows [ok] or the error.
 Future<void> _guard(
   BuildContext context,
   Future<void> Function() job, [
   String? ok,
-]) async {
-  try {
-    await job();
-    if (ok != null && context.mounted) showMsg(context, ok);
-  } catch (e) {
-    if (context.mounted) showMsg(context, errText(e));
-  }
-}
+]) => runWithProgress(context, job, success: ok);
 
 Widget _cellText(String t, {bool bold = false, Color? color}) => Text(
   t,

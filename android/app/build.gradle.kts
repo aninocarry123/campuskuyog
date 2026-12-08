@@ -9,7 +9,10 @@ plugins {
 
 android {
     namespace = "com.example.my_app"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications 23 and androidx.core 1.19 need the Android
+    // 37 APIs to compile. minSdk / targetSdk (which phones can install it,
+    // and runtime behaviour) are unchanged.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

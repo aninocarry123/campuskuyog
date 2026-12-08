@@ -552,15 +552,15 @@ class _CancelButton extends StatelessWidget {
           cancel: 'Keep it',
           danger: true,
         );
-        if (!ok) return;
-        try {
-          await FirestoreService.instance.cancelErrand(
+        if (!ok || !context.mounted) return;
+        await runWithProgress(
+          context,
+          () => FirestoreService.instance.cancelErrand(
             errand.id,
             by: errand.requesterId,
-          );
-        } catch (e) {
-          if (context.mounted) showMsg(context, errText(e));
-        }
+          ),
+          success: 'Request cancelled.',
+        );
       },
     ),
   );
@@ -1005,8 +1005,14 @@ class _ParticipantTools extends StatelessWidget {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () async {
-                    await SocialService.instance.ensureChat(e);
-                    if (context.mounted) {
+                    // Blocks a second tap while the chat is prepared, and
+                    // reports a failure instead of doing nothing.
+                    final ok = await runWithProgress(
+                      context,
+                      () => SocialService.instance.ensureChat(e),
+                      label: 'Opening chat…',
+                    );
+                    if (ok && context.mounted) {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
