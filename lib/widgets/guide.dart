@@ -8,7 +8,7 @@ const _requesterSteps = [
   'Wait for a verified runner to accept. You can cancel while the status is still "Pending".',
   'Follow the progress timeline: Accepted, In progress, Awaiting delivery. Purchase errands show the receipt and actual cost.',
   'At hand-off, show your QR code or 6-digit PIN (Scan tab). Codes are single-use and refresh every 10 minutes.',
-  'Settle the item cost and reward in cash or points (100 points = 1 recognition hour for the runner), then rate your runner.',
+  'Settle the item cost and reward in cash or points (100 points = 30 minutes of recognition hours for the runner), then rate your runner.',
 ];
 
 const _runnerSteps = [
@@ -16,7 +16,7 @@ const _runnerSteps = [
   'Tap Accept, review the full details and spending limit, then confirm. Only one runner can win an errand.',
   'Tap Start, buy within the spending limit, record the actual cost and upload the receipt photo if required.',
   'At the drop-off, scan the requester QR code or enter their PIN to complete the errand.',
-  'If paid in points, submit your recognition hours. USG/OSA validates them.',
+  'If paid in points, the points collect in your earned points. Convert them into community service hours in Points & Hours; USG/OSA validates them.',
 ];
 
 class _StepList extends StatelessWidget {

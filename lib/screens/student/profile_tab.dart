@@ -7,6 +7,7 @@ import '../../services/auth_service.dart';
 import '../../services/firestore_service.dart';
 import '../../services/social_service.dart';
 import '../../utils/app_colors.dart';
+import '../../utils/app_constants.dart';
 import '../../utils/responsive.dart';
 import '../../utils/ui.dart';
 import '../../widgets/common.dart';
@@ -15,6 +16,7 @@ import '../../widgets/guide.dart';
 import '../../widgets/student_avatar.dart';
 import '../auth/verification_screen.dart';
 import '../ratings/rating_screens.dart';
+import 'points_hours_screen.dart';
 import 'settings_screens.dart';
 
 class ProfileTab extends StatelessWidget {
@@ -161,6 +163,12 @@ class ProfileTab extends StatelessWidget {
                       context,
                       TransactionHistoryScreen(uid: s.uid, initialFilter: 2),
                     ),
+                  ),
+                  _Item(
+                    Icons.workspace_premium_outlined,
+                    'Points & hours',
+                    '${s.points} points = ${fmtHours(s.points / AppConstants.pointsPerHour)} hrs · how hours work',
+                    () => _push(context, PointsHoursScreen(uid: s.uid)),
                   ),
                   _Item(
                     Icons.flag_outlined,

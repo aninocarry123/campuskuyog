@@ -58,6 +58,9 @@ class AppConstants {
   /// How often one errand can be renewed; after that, repost it.
   static const int maxRenewals = 3;
 
+  /// How many times a requester may edit one errand before a runner takes it.
+  static const int maxEdits = 5;
+
   /// How long after the deadline a requester may cancel an accepted errand
   /// on their own (only while nothing was bought yet). Must match
   /// `overdueGrace()` in firestore.rules.
@@ -138,7 +141,7 @@ class AppConstants {
   static const String payCash = 'cash';
   static const String payPoints = 'points';
 
-  static const int pointsPerHour = 100; // 100 points = 1 service hour
+  static const int pointsPerHour = 200; // 100 points = 30 minutes
   static const int startingPoints = 500;
 
   // Max live (non-archived) errand records shown in the Data tab.

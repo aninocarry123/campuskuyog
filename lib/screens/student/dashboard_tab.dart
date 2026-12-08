@@ -18,6 +18,7 @@ import '../auth/verification_screen.dart';
 import '../errands/errand_actions.dart';
 import '../inbox/inbox_tab.dart';
 import '../ratings/rating_screens.dart';
+import 'points_hours_screen.dart';
 import 'post_errand_screen.dart';
 
 /// Feed tab: UX Pilot dashboard for both Runner and Requester modes.
@@ -88,6 +89,11 @@ class DashboardTab extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         ContentWidth(maxWidth: 760, child: summary),
+                        const SizedBox(height: 12),
+                        ContentWidth(
+                          maxWidth: 760,
+                          child: PointsShortcut(student: student),
+                        ),
                         ContentWidth(
                           maxWidth: 900,
                           child: Column(
@@ -126,6 +132,8 @@ class DashboardTab extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             summary,
+                            const SizedBox(height: 16),
+                            PointsShortcut(student: student),
                             const SizedBox(height: 16),
                             _ActiveSide(
                               items: (mine.data ?? const [])
@@ -384,6 +392,95 @@ class _VerifyBanner extends StatelessWidget {
                 child: const Text('Verify'),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------ points card
+
+/// The student's points; tap to open Points & hours. Lifts on hover and
+/// darkens on press.
+class PointsShortcut extends StatefulWidget {
+  final StudentModel student;
+  const PointsShortcut({super.key, required this.student});
+  @override
+  State<PointsShortcut> createState() => _PointsShortcutState();
+}
+
+class _PointsShortcutState extends State<PointsShortcut> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.student;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        transform: Matrix4.translationValues(0, _hover ? -2 : 0, 0),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.primary.withAlpha(_hover ? 50 : 18),
+              blurRadius: _hover ? 18 : 8,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Material(
+          color: AppColors.primaryLight,
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            highlightColor: AppColors.primary.withAlpha(30),
+            splashColor: AppColors.primary.withAlpha(40),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => PointsHoursScreen(uid: s.uid),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+              child: Row(
+                children: [
+                  const IconBadge(Icons.stars_rounded, size: 42),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${s.points} points',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 17,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                        Text(
+                          '${fmtHours(s.serviceHours)} approved community '
+                          'service hours · tap for details',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppColors.primary,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

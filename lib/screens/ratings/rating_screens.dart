@@ -13,6 +13,7 @@ import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/errand_widgets.dart';
 import '../errands/errand_actions.dart';
+import '../student/points_hours_screen.dart';
 
 // ------------------------------------------------------------------ rating
 
@@ -594,6 +595,23 @@ class TransactionHistoryScreen extends StatefulWidget {
 class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
   late int _filter = widget.initialFilter;
 
+  // Errands the student ran that were archived (archiving removes the
+  // runner, so they are no longer in watchMyRuns), read by id from the
+  // payment records. Read again only when the missing set changes.
+  String _missingKey = '';
+  Future<Map<String, ErrandModel>>? _archived;
+
+  Future<Map<String, ErrandModel>> _archivedRuns(Set<String> missing) {
+    final key = (missing.toList()..sort()).join(',');
+    if (_archived == null || key != _missingKey) {
+      _missingKey = key;
+      _archived = missing.isEmpty
+          ? Future.value(const {})
+          : FirestoreService.instance.errandsByIds(missing);
+    }
+    return _archived!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final fs = FirestoreService.instance;
@@ -612,150 +630,192 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
               if (err != null) return ErrorState(err);
               if (!rq.hasData || !rn.hasData) return const SkeletonList();
               final runTx = tx.data ?? {};
-              final items = <(ErrandModel, bool)>[
-                if (_filter != 2)
-                  for (final e in rq.data!) (e, false),
-                if (_filter != 1)
-                  for (final e in rn.data!) (e, true),
-              ]..sort((a, b) => b.$1.createdAt.compareTo(a.$1.createdAt));
+              final runIds = {for (final e in rn.data!) e.id};
+              return FutureBuilder<Map<String, ErrandModel>>(
+                future: _archivedRuns(
+                  runTx.keys.where((id) => !runIds.contains(id)).toSet(),
+                ),
+                builder: (context, arc) {
+                  final runs = [...rn.data!, ...?arc.data?.values];
+                  final items = <(ErrandModel, bool)>[
+                    if (_filter != 2)
+                      for (final e in rq.data!) (e, false),
+                    if (_filter != 1)
+                      for (final e in runs) (e, true),
+                  ]..sort((a, b) => b.$1.createdAt.compareTo(a.$1.createdAt));
 
-              final earned = rn.data!
-                  .where((e) => e.isCompleted)
-                  .fold<int>(0, (s, e) => s + e.serviceFee);
-              final spent = rq.data!
-                  .where((e) => e.isCompleted)
-                  .fold<int>(
-                    0,
-                    (s, e) => s + (e.actualCost ?? e.itemCost) + e.serviceFee,
-                  );
-              final hours = runTx.values.fold<double>(
-                0,
-                (s, t) => s + t.hoursEarned,
-              );
+                  final earned = runs
+                      .where((e) => e.isCompleted)
+                      .fold<int>(0, (s, e) => s + e.serviceFee);
+                  final spent = rq.data!
+                      .where((e) => e.isCompleted)
+                      .fold<int>(
+                        0,
+                        (s, e) =>
+                            s + (e.actualCost ?? e.itemCost) + e.serviceFee,
+                      );
+                  // Only hours USG/OSA approved; pending and rejected are shown
+                  // on the Points & hours screen.
+                  final hours = runs
+                      .where((e) => e.status == AppConstants.statusApproved)
+                      .fold<double>(
+                        0,
+                        (s, e) => s + (runTx[e.id]?.hoursEarned ?? 0),
+                      );
 
-              return ListView(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-                children: [
-                  StatRow([
-                    StatTile(
-                      '₱$earned',
-                      'Rewards earned',
-                      icon: Icons.savings_outlined,
-                      color: AppColors.success,
-                    ),
-                    StatTile(
-                      '₱$spent',
-                      'Spent on errands',
-                      icon: Icons.shopping_bag_outlined,
-                    ),
-                    StatTile(
-                      fmtHours(hours),
-                      'Hours logged',
-                      icon: Icons.schedule_rounded,
-                      color: AppColors.accentDark,
-                    ),
-                  ]),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final (i, l) in [
-                          'All',
-                          'As requester',
-                          'As runner',
-                        ].indexed)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text(l),
-                              selected: _filter == i,
-                              showCheckmark: false,
-                              labelStyle: TextStyle(
-                                color: _filter == i
-                                    ? Colors.white
-                                    : AppColors.text,
-                                fontWeight: FontWeight.w700,
-                              ),
-                              onSelected: (_) => setState(() => _filter = i),
-                            ),
+                  return ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                    children: [
+                      StatRow([
+                        StatTile(
+                          '₱$earned',
+                          'Rewards earned',
+                          icon: Icons.savings_outlined,
+                          color: AppColors.success,
+                        ),
+                        StatTile(
+                          '₱$spent',
+                          'Spent on errands',
+                          icon: Icons.shopping_bag_outlined,
+                        ),
+                        StatTile(
+                          fmtHours(hours),
+                          'Approved hours',
+                          icon: Icons.schedule_rounded,
+                          color: AppColors.accentDark,
+                        ),
+                      ]),
+                      CardBox(
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => PointsHoursScreen(uid: widget.uid),
                           ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (items.isEmpty)
-                    const CardBox(
-                      child: EmptyState(
-                        icon: Icons.receipt_long_outlined,
-                        title: 'No transactions yet',
-                        message: 'Completed errands will be listed here.',
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(
+                              Icons.workspace_premium_outlined,
+                              color: AppColors.primary,
+                            ),
+                            SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'See your points & hours: what your points are '
+                                'worth and which hours are approved',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            Icon(Icons.chevron_right_rounded),
+                          ],
+                        ),
                       ),
-                    ),
-                  for (final (e, ran) in items)
-                    CardBox(
-                      onTap: () => openErrand(context, e.id),
-                      child: Row(
-                        children: [
-                          CategoryBadge(e.category, size: 42),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  e.displayTitle,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${e.number} · ${fmtDate(e.createdAt)} · '
-                                  '${ran ? 'You ran this' : 'You requested this'}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.textMuted,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                StatusPill(e.status),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                ran
-                                    ? '+₱${e.serviceFee}'
-                                    : '-₱${(e.actualCost ?? e.itemCost) + e.serviceFee}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  color:
-                                      e.status == AppConstants.statusCancelled
-                                      ? AppColors.textMuted
-                                      : (ran
-                                            ? AppColors.success
-                                            : AppColors.text),
-                                ),
-                              ),
-                              if (ran && (runTx[e.id]?.hoursEarned ?? 0) > 0)
-                                Text(
-                                  '${fmtHours(runTx[e.id]!.hoursEarned)} hr',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.accentDark,
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final (i, l) in [
+                              'All',
+                              'As requester',
+                              'As runner',
+                            ].indexed)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ChoiceChip(
+                                  label: Text(l),
+                                  selected: _filter == i,
+                                  showCheckmark: false,
+                                  labelStyle: TextStyle(
+                                    color: _filter == i
+                                        ? Colors.white
+                                        : AppColors.text,
                                     fontWeight: FontWeight.w700,
                                   ),
+                                  onSelected: (_) =>
+                                      setState(() => _filter = i),
                                 ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (items.isEmpty)
+                        const CardBox(
+                          child: EmptyState(
+                            icon: Icons.receipt_long_outlined,
+                            title: 'No transactions yet',
+                            message: 'Completed errands will be listed here.',
+                          ),
+                        ),
+                      for (final (e, ran) in items)
+                        CardBox(
+                          onTap: () => openErrand(context, e.id),
+                          child: Row(
+                            children: [
+                              CategoryBadge(e.category, size: 42),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      e.displayTitle,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${e.number} · ${fmtDate(e.createdAt)} · '
+                                      '${ran ? 'You ran this' : 'You requested this'}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.textMuted,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    StatusPill(e.status),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    ran
+                                        ? '+₱${e.serviceFee}'
+                                        : '-₱${(e.actualCost ?? e.itemCost) + e.serviceFee}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      color:
+                                          e.status ==
+                                              AppConstants.statusCancelled
+                                          ? AppColors.textMuted
+                                          : (ran
+                                                ? AppColors.success
+                                                : AppColors.text),
+                                    ),
+                                  ),
+                                  if (ran &&
+                                      (runTx[e.id]?.hoursEarned ?? 0) > 0)
+                                    Text(
+                                      '${fmtHours(runTx[e.id]!.hoursEarned)} hr',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.accentDark,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ],
                           ),
-                        ],
-                      ),
-                    ),
-                ],
+                        ),
+                    ],
+                  );
+                },
               );
             },
           ),

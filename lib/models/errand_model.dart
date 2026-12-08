@@ -41,6 +41,27 @@ class ErrandModel {
   final int? startedAt;
   final int? deliveredAt;
   final int? completedAt;
+
+  /// Community service hours: errands submitted together share a
+  /// submission id (older submissions have none). The USG/OSA decision
+  /// records who decided, when, and the remarks (required to reject).
+  final String? hoursSubmissionId;
+  final int? hoursSubmittedAt;
+  final String? hoursReviewedBy;
+  final int? hoursReviewedAt;
+  final String hoursRemarks;
+
+  /// USG/OSA confirmed the school finished processing the approved hours
+  /// (status stays "approved"). Not the settlement* fields, which are for
+  /// cancelled-errand expenses.
+  final String? hoursSettledBy;
+  final int? hoursSettledAt;
+  final String hoursSettlementRemark;
+
+  /// The points the runner was paid were added to their earned balance
+  /// (StudentModel.earnedPoints), once. Such errands are converted from
+  /// the balance, never submitted one by one.
+  final bool pointsCredited;
   final String disputeReason;
   final String cancelReason;
 
@@ -94,6 +115,11 @@ class ErrandModel {
   final int? renewedAt;
   final int renewCount;
 
+  /// When the requester last edited the errand before a runner took it,
+  /// and how many times (each edit sends it back to USG/OSA review).
+  final int? editedAt;
+  final int editCount;
+
   /// Verified files attached (set only by the attachments backend; the
   /// files themselves are private, see AttachmentService).
   final int attachmentCount;
@@ -138,6 +164,15 @@ class ErrandModel {
     this.startedAt,
     this.deliveredAt,
     this.completedAt,
+    this.hoursSubmissionId,
+    this.hoursSubmittedAt,
+    this.hoursReviewedBy,
+    this.hoursReviewedAt,
+    this.hoursRemarks = '',
+    this.hoursSettledBy,
+    this.hoursSettledAt,
+    this.hoursSettlementRemark = '',
+    this.pointsCredited = false,
     this.disputeReason = '',
     this.cancelReason = '',
     this.cancelledBy,
@@ -163,6 +198,8 @@ class ErrandModel {
     this.expiredAt,
     this.renewedAt,
     this.renewCount = 0,
+    this.editedAt,
+    this.editCount = 0,
     this.attachmentCount = 0,
     this.repostedAs,
     this.reviewedBy,
@@ -203,12 +240,20 @@ class ErrandModel {
   bool get needsRecovery =>
       isExpired && repostedAs == null && !archived && !hiddenFor(requesterId);
 
-  bool get canRenew =>
-      needsRecovery && renewCount < AppConstants.maxRenewals;
+  bool get canRenew => needsRecovery && renewCount < AppConstants.maxRenewals;
+
+  /// The requester may still change the details: waiting for approval, or
+  /// approved but not yet taken by a runner and not expired. Saving sends
+  /// it back to USG/OSA review.
+  bool get canEdit =>
+      !archived &&
+      runnerId == null &&
+      editCount < AppConstants.maxEdits &&
+      (status == AppConstants.statusPendingReview ||
+          (status == AppConstants.statusPosted && !isExpired));
 
   /// The status to show: an unmarked late errand already shows "Expired".
-  String get displayStatus =>
-      isExpired ? AppConstants.statusExpired : status;
+  String get displayStatus => isExpired ? AppConstants.statusExpired : status;
 
   /// Waiting for USG/OSA approval; not visible to runners yet.
   bool get isPendingReview => status == AppConstants.statusPendingReview;
@@ -327,6 +372,8 @@ class ErrandModel {
     'expiredAt': expiredAt,
     'renewedAt': renewedAt,
     'renewCount': renewCount,
+    'editedAt': editedAt,
+    'editCount': editCount,
     'repostedAs': repostedAs,
     'cancelReason': cancelReason,
     'cancelledBy': cancelledBy,
@@ -374,10 +421,21 @@ class ErrandModel {
     startedAt: _int(map['startedAt']),
     deliveredAt: _int(map['deliveredAt']),
     completedAt: _int(map['completedAt']),
+    hoursSubmissionId: map['hoursSubmissionId'] as String?,
+    hoursSubmittedAt: _int(map['hoursSubmittedAt']),
+    hoursReviewedBy: map['hoursReviewedBy'] as String?,
+    hoursReviewedAt: _int(map['hoursReviewedAt']),
+    hoursRemarks: map['hoursRemarks'] ?? '',
+    hoursSettledBy: map['hoursSettledBy'] as String?,
+    hoursSettledAt: _int(map['hoursSettledAt']),
+    hoursSettlementRemark: map['hoursSettlementRemark'] ?? '',
+    pointsCredited: map['pointsCredited'] == true,
     disputeReason: map['disputeReason'] ?? '',
     expiredAt: _int(map['expiredAt']),
     renewedAt: _int(map['renewedAt']),
     renewCount: (map['renewCount'] ?? 0).toInt(),
+    editedAt: _int(map['editedAt']),
+    editCount: (map['editCount'] as num?)?.toInt() ?? 0,
     attachmentCount: (map['attachmentCount'] as num?)?.toInt() ?? 0,
     repostedAs: map['repostedAs'] as String?,
     cancelReason: map['cancelReason'] ?? '',

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/errand_model.dart';
+import '../models/hours_conversion.dart';
 import '../models/student_model.dart';
 import '../models/transaction_model.dart';
 import '../utils/app_constants.dart';
@@ -898,9 +899,62 @@ class FirestoreService {
             },
           );
 
-  Future<void> submitHours(String errandId) => _errands.doc(errandId).update({
-    'status': AppConstants.statusHoursPending,
-  });
+  /// Payment records of errands the student requested (points they used).
+  Stream<Map<String, TransactionModel>> watchRequesterTransactions(
+    String uid,
+  ) => _transactions
+      .where('requesterId', isEqualTo: uid)
+      .snapshots()
+      .map(
+        (s) => {
+          for (final d in s.docs) d.id: TransactionModel.fromMap(d.data()),
+        },
+      );
+
+  /// The errands behind a runner's payment records, read one by one.
+  /// Archiving an errand removes its runner, so archived errands drop out
+  /// of [watchMyRuns]; they can still be read by id (finished errands are
+  /// visible to students). Errands that cannot be read are left out.
+  Future<Map<String, ErrandModel>> errandsByIds(Iterable<String> ids) async {
+    final out = <String, ErrandModel>{};
+    await Future.wait(
+      ids.map((id) async {
+        try {
+          final d = await _errands.doc(id).get();
+          if (d.exists) out[id] = ErrandModel.fromMap(d.data()!);
+        } catch (_) {}
+      }),
+    );
+    return out;
+  }
+
+  /// Sends one errand's hours for USG/OSA validation.
+  Future<String> submitHours(String errandId) => submitHoursBatch([errandId]);
+
+  /// Sends several errands' hours for USG/OSA validation as one
+  /// submission (they share its id). Only errands paid in points and not
+  /// sent yet can be submitted; the rules refuse anything else, and the
+  /// whole batch fails if any errand was already submitted, so nothing is
+  /// ever sent twice. The points and hours are the payment records', which
+  /// the rules checked when the requester paid. Returns the submission id.
+  Future<String> submitHoursBatch(List<String> errandIds) async {
+    if (errandIds.isEmpty) throw StateError('Nothing to submit.');
+    if (errandIds.length > 400) {
+      throw StateError('Too many errands at once. Submit them in parts.');
+    }
+    final id = _errands.doc().id;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final batch = _db.batch();
+    for (final e in errandIds) {
+      batch.update(_errands.doc(e), {
+        'status': AppConstants.statusHoursPending,
+        'hoursSubmissionId': id,
+        'hoursSubmittedAt': now,
+      });
+    }
+    await batch.commit();
+    return id;
+  }
 
   // ---------- Profile ----------
 
@@ -926,23 +980,333 @@ class FirestoreService {
         (s) => s.docs.map((d) => TransactionModel.fromMap(d.data())).toList(),
       );
 
-  Future<void> approveHours(ErrandModel e, TransactionModel t) {
-    final batch = _db.batch();
-    batch.update(_errands.doc(e.id), {'status': AppConstants.statusApproved});
-    batch.update(_students.doc(t.runnerId), {
-      'serviceHours': FieldValue.increment(t.hoursEarned),
+  /// USG/OSA decides one errand's submitted hours, in one transaction
+  /// with its audit entry. Approving adds the payment record's hours to the
+  /// runner's official total; rejecting (remarks required) returns the
+  /// points paid to the requester, the existing refund policy. Returns
+  /// false if the errand was already decided (never decided twice).
+  Future<bool> decideHours({
+    required String errandId,
+    required String adminId,
+    required bool approve,
+    String remarks = '',
+  }) {
+    final note = remarks.trim();
+    if (!approve && note.isEmpty) {
+      throw StateError('Give a reason for rejecting.');
+    }
+    final ref = _errands.doc(errandId);
+    return _db.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      final data = snap.data();
+      if (data == null) throw StateError('Errand not found.');
+      final e = ErrandModel.fromMap(data);
+      if (e.status != AppConstants.statusHoursPending) return false;
+      final tSnap = await tx.get(_transactions.doc(errandId));
+      if (tSnap.data() == null) throw StateError('Payment record not found.');
+      final t = TransactionModel.fromMap(tSnap.data()!);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final log = _db.collection('adminLogs').doc();
+      tx.set(
+        log,
+        adminLog(
+          adminId: adminId,
+          action: approve ? 'approve_hours' : 'reject_hours',
+          targetType: 'errand',
+          targetId: errandId,
+          reason: note,
+        ),
+      );
+      tx.update(ref, {
+        'status': approve
+            ? AppConstants.statusApproved
+            : AppConstants.statusRejected,
+        'hoursReviewedBy': adminId,
+        'hoursReviewedAt': now,
+        'hoursRemarks': note,
+        'hoursLogId': log.id,
+      });
+      if (approve) {
+        tx.update(_students.doc(e.runnerId), {
+          'serviceHours': FieldValue.increment(t.hoursEarned),
+        });
+      } else {
+        tx.update(_students.doc(e.requesterId), {
+          'points': FieldValue.increment(t.pointsToRunner),
+        });
+      }
+      return true;
     });
-    return batch.commit();
   }
 
-  /// Rejecting refunds the requester's points.
-  Future<void> rejectHours(ErrandModel e, TransactionModel t) {
-    final batch = _db.batch();
-    batch.update(_errands.doc(e.id), {'status': AppConstants.statusRejected});
-    batch.update(_students.doc(t.requesterId), {
-      'points': FieldValue.increment(t.pointsToRunner),
+  /// USG/OSA confirms that the school finished processing one errand's
+  /// approved hours ("settled"), in one transaction with its audit entry.
+  /// Only approved hours, only once (the rules enforce the same); no hours
+  /// or points move. Returns false if the errand was already settled.
+  Future<bool> settleHours({
+    required String errandId,
+    required String adminId,
+    String remark = '',
+  }) {
+    final note = remark.trim();
+    if (note.length > 400) {
+      throw StateError('Keep the remark under 400 characters.');
+    }
+    final ref = _errands.doc(errandId);
+    return _db.runTransaction((tx) async {
+      final data = (await tx.get(ref)).data();
+      if (data == null) throw StateError('Errand not found.');
+      final e = ErrandModel.fromMap(data);
+      if (e.hoursSettledAt != null) return false;
+      if (e.status != AppConstants.statusApproved) {
+        throw StateError('Only approved hours can be marked as settled.');
+      }
+      final log = _db.collection('adminLogs').doc();
+      tx.set(
+        log,
+        adminLog(
+          adminId: adminId,
+          action: 'settle_hours',
+          targetType: 'errand',
+          targetId: errandId,
+          reason: note,
+        ),
+      );
+      tx.update(ref, {
+        'hoursSettledBy': adminId,
+        'hoursSettledAt': DateTime.now().millisecondsSinceEpoch,
+        'hoursSettlementRemark': note,
+        'hoursSettleLogId': log.id,
+      });
+      return true;
     });
-    return batch.commit();
+  }
+
+  /// Settles every approved errand of one submission (one transaction
+  /// each; already settled errands are skipped, so a retry is safe).
+  /// Returns how many errands this call settled.
+  Future<int> settleSubmission({
+    required List<String> errandIds,
+    required String adminId,
+    String remark = '',
+  }) async {
+    var n = 0;
+    for (final id in errandIds) {
+      if (await settleHours(errandId: id, adminId: adminId, remark: remark)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /// Decides every errand of one submission, one transaction each (the
+  /// rules check each errand's hours or refund on its own). Errands
+  /// already decided are skipped, so retrying after a lost connection is
+  /// safe. Returns how many errands this call decided.
+  Future<int> decideSubmission({
+    required List<String> errandIds,
+    required String adminId,
+    required bool approve,
+    String remarks = '',
+  }) async {
+    var n = 0;
+    for (final id in errandIds) {
+      if (await decideHours(
+        errandId: id,
+        adminId: adminId,
+        approve: approve,
+        remarks: remarks,
+      )) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  // ---------- Points-to-hours conversion ----------
+
+  CollectionReference<Map<String, dynamic>> get _conversions =>
+      _db.collection(HoursConversion.collection);
+
+  /// Adds the points a requester paid for one errand to the runner's
+  /// earned balance, once (the errand is marked so it can never be credited
+  /// again or submitted the old way). Only the runner can do it; the rules
+  /// check the amount against the payment record. Returns false if there
+  /// is nothing to credit.
+  Future<bool> creditEarnedPoints({
+    required String errandId,
+    required String uid,
+  }) {
+    final ref = _errands.doc(errandId);
+    return _db.runTransaction((tx) async {
+      final data = (await tx.get(ref)).data();
+      if (data == null) return false;
+      final e = ErrandModel.fromMap(data);
+      if (e.status != AppConstants.statusPaid ||
+          e.pointsCredited ||
+          e.runnerId != uid) {
+        return false;
+      }
+      final t = (await tx.get(_transactions.doc(errandId))).data();
+      final pts = t == null ? 0 : TransactionModel.fromMap(t).pointsToRunner;
+      if (pts <= 0) return false;
+      tx.update(ref, {
+        'pointsCredited': true,
+        'pointsCreditedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      tx.update(_students.doc(uid), {
+        'earnedPoints': FieldValue.increment(pts),
+        'lastCreditedErrand': errandId,
+      });
+      return true;
+    });
+  }
+
+  /// Credits every errand in [errandIds] (one transaction each; errands
+  /// already credited are skipped). Returns how many were credited.
+  Future<int> creditAllEarned(String uid, Iterable<String> errandIds) async {
+    var n = 0;
+    for (final id in errandIds) {
+      if (await creditEarnedPoints(errandId: id, uid: uid)) n++;
+    }
+    return n;
+  }
+
+  /// Converts [points] of the runner's earned balance into community
+  /// service hours (100 points = 30 minutes) and sends them to USG/OSA.
+  /// In one transaction: the balance is read, checked and lowered, and a
+  /// pending conversion record is created, so the same points can never
+  /// be converted twice. Returns the conversion id.
+  Future<String> convertPoints({required String uid, required int points}) {
+    if (points <= 0) throw StateError('Enter the points to convert.');
+    final ref = _conversions.doc();
+    return _db.runTransaction((tx) async {
+      final data = (await tx.get(_students.doc(uid))).data();
+      if (data == null) throw StateError('Account not found.');
+      final balance = StudentModel.fromMap(data).earnedPoints;
+      if (points > balance) {
+        throw StateError('You only have $balance earned points.');
+      }
+      tx.set(
+        ref,
+        HoursConversion.newDoc(
+          id: ref.id,
+          uid: uid,
+          points: points,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+      tx.update(_students.doc(uid), {
+        'earnedPoints': balance - points,
+        'lastConversionId': ref.id,
+      });
+      return ref.id;
+    });
+  }
+
+  /// The student's conversions, newest first.
+  Stream<List<HoursConversion>> watchConversions(String uid) =>
+      _conversions.where('uid', isEqualTo: uid).snapshots().map(_toConversions);
+
+  /// Every conversion (USG/OSA).
+  Stream<List<HoursConversion>> watchAllConversions() =>
+      _conversions.snapshots().map(_toConversions);
+
+  List<HoursConversion> _toConversions(QuerySnapshot<Map<String, dynamic>> s) =>
+      s.docs.map((d) => HoursConversion.fromMap(d.data())).toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+  /// USG/OSA decides a pending conversion, once, with its audit entry in
+  /// the same transaction. Approving adds its hours to the student's
+  /// official total; rejecting (reason required) returns its points to the
+  /// student's earned balance. Returns false if it was already decided.
+  Future<bool> decideConversion({
+    required String id,
+    required String adminId,
+    required bool approve,
+    String remarks = '',
+  }) {
+    final note = remarks.trim();
+    if (!approve && note.isEmpty) {
+      throw StateError('Give a reason for rejecting.');
+    }
+    if (note.length > 400) {
+      throw StateError('Keep the remarks under 400 characters.');
+    }
+    final ref = _conversions.doc(id);
+    return _db.runTransaction((tx) async {
+      final data = (await tx.get(ref)).data();
+      if (data == null) throw StateError('Conversion not found.');
+      final c = HoursConversion.fromMap(data);
+      if (c.state != 'pending') return false;
+      final log = _db.collection('adminLogs').doc();
+      tx.set(
+        log,
+        adminLog(
+          adminId: adminId,
+          action: approve ? 'approve_conversion' : 'reject_conversion',
+          targetType: 'conversion',
+          targetId: id,
+          reason: note,
+        ),
+      );
+      tx.update(ref, {
+        'status': approve ? 'approved' : 'rejected',
+        'reviewedBy': adminId,
+        'reviewedAt': DateTime.now().millisecondsSinceEpoch,
+        'remarks': note,
+        'logId': log.id,
+      });
+      tx.update(
+        _students.doc(c.uid),
+        approve
+            ? {'serviceHours': FieldValue.increment(c.hours)}
+            : {'earnedPoints': FieldValue.increment(c.points)},
+      );
+      return true;
+    });
+  }
+
+  /// USG/OSA marks an approved conversion as settled (official school
+  /// processing finished), once, with its audit entry. Nothing else
+  /// changes. Returns false if it was already settled.
+  Future<bool> settleConversion({
+    required String id,
+    required String adminId,
+    String remark = '',
+  }) {
+    final note = remark.trim();
+    if (note.length > 400) {
+      throw StateError('Keep the remark under 400 characters.');
+    }
+    final ref = _conversions.doc(id);
+    return _db.runTransaction((tx) async {
+      final data = (await tx.get(ref)).data();
+      if (data == null) throw StateError('Conversion not found.');
+      final c = HoursConversion.fromMap(data);
+      if (c.settledAt != null) return false;
+      if (c.state != 'approved') {
+        throw StateError('Only approved hours can be marked as settled.');
+      }
+      final log = _db.collection('adminLogs').doc();
+      tx.set(
+        log,
+        adminLog(
+          adminId: adminId,
+          action: 'settle_conversion',
+          targetType: 'conversion',
+          targetId: id,
+          reason: note,
+        ),
+      );
+      tx.update(ref, {
+        'settledBy': adminId,
+        'settledAt': DateTime.now().millisecondsSinceEpoch,
+        'settlementRemark': note,
+        'settleLogId': log.id,
+      });
+      return true;
+    });
   }
 
   Future<void> editErrand(
@@ -950,6 +1314,70 @@ class FirestoreService {
     required String status,
     required String details,
   }) => _errands.doc(id).update({'status': status, 'details': details});
+
+  /// The requester changes their own errand before any runner takes it.
+  /// The category stays the same (attachments depend on it). The errand goes
+  /// back to USG/OSA review, so an approved errand leaves the runner feed
+  /// until it is approved again. Checked again in a transaction, so an
+  /// accept that lands first wins and the edit is refused.
+  Future<void> editOwnErrand(
+    String id, {
+    required String requesterId,
+    required String title,
+    required String details,
+    required String pickup,
+    required String dropoff,
+    required String instructions,
+    required int itemCost,
+    required int spendLimit,
+    required int reward,
+    required bool receiptRequired,
+    required String urgency,
+    required int timeLimitMinutes,
+    required int deadlineAt,
+  }) {
+    final ref = _errands.doc(id);
+    return _db.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) throw StateError('This errand no longer exists.');
+      final e = ErrandModel.fromMap(snap.data()!);
+      if (e.requesterId != requesterId) {
+        throw StateError('Only the requester can edit this errand.');
+      }
+      if (e.runnerId != null) {
+        throw StateError(
+          'A runner already accepted this errand, so it can no longer be '
+          'edited. Chat with your runner instead.',
+        );
+      }
+      if (e.editCount >= AppConstants.maxEdits) {
+        throw StateError(
+          'This errand was edited ${AppConstants.maxEdits} times. Cancel it '
+          'and post a new one instead.',
+        );
+      }
+      if (!e.canEdit) {
+        throw StateError('This errand can no longer be edited.');
+      }
+      tx.update(ref, {
+        'title': title,
+        'details': details,
+        'pickup': pickup,
+        'dropoff': dropoff,
+        'instructions': instructions,
+        'itemCost': itemCost,
+        'spendLimit': spendLimit,
+        'serviceFee': reward,
+        'receiptRequired': receiptRequired,
+        'urgency': urgency,
+        'timeLimitMinutes': timeLimitMinutes,
+        'deadlineAt': deadlineAt,
+        'status': AppConstants.statusPendingReview,
+        'editedAt': DateTime.now().millisecondsSinceEpoch,
+        'editCount': e.editCount + 1,
+      });
+    });
+  }
 
   /// Only finished errands that are not archived yet can be archived (the
   /// rules enforce the same).

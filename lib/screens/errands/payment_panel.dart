@@ -10,6 +10,7 @@ import '../../utils/app_constants.dart';
 import '../../utils/ui.dart';
 import '../../widgets/common.dart';
 import '../../widgets/custom_button.dart';
+import '../student/points_hours_screen.dart' show PointsHoursScreen;
 
 /// Requester settles the item cost and runner reward (cash or points).
 /// Points become recognition (service) hours after admin approval.
@@ -161,9 +162,11 @@ class _PaymentPanelState extends State<PaymentPanel> {
           ),
           const SizedBox(height: 6),
           InfoBox.text(
-            'Total ₱${_itemAmount + e.serviceFee}. Paying $_pts points gives the runner '
-            '${fmtHours(_pts / AppConstants.pointsPerHour)} recognition hour(s) '
-            '(${AppConstants.pointsPerHour} points = 1 hour) after USG/OSA approval.',
+            'Total ₱${_itemAmount + e.serviceFee}. Paying $_pts points adds '
+            "them to the runner's earned points, worth "
+            '${fmtHours(_pts / AppConstants.pointsPerHour)} community service '
+            'hour(s) (100 points = 30 minutes) once converted and approved '
+            'by USG/OSA.',
             tone: InfoTone.warning,
             icon: Icons.stars_rounded,
           ),
@@ -179,7 +182,8 @@ class _PaymentPanelState extends State<PaymentPanel> {
   }
 }
 
-/// Runner submits recognition hours after being paid in points.
+/// Runner's view of a paid errand: the points received go to their earned
+/// balance, converted into hours from Points & Hours (never by itself).
 class LogHoursPanel extends StatefulWidget {
   final ErrandModel errand;
   const LogHoursPanel({super.key, required this.errand});
@@ -188,28 +192,21 @@ class LogHoursPanel extends StatefulWidget {
 }
 
 class _LogHoursPanelState extends State<LogHoursPanel> {
-  bool _loading = false;
+  late final _tx = FirestoreService.instance.watchTransaction(widget.errand.id);
 
-  Future<void> _submit() async {
-    setState(() => _loading = true);
-    try {
-      await FirestoreService.instance.submitHours(widget.errand.id);
-    } catch (e) {
-      if (mounted) showMsg(context, errText(e));
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
+  void _open(String uid) =>
+      Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => PointsHoursScreen(uid: uid)));
 
   @override
   Widget build(BuildContext context) => StreamBuilder<TransactionModel?>(
-    stream: FirestoreService.instance.watchTransaction(widget.errand.id),
+    stream: _tx,
     builder: (context, snap) {
       final t = snap.data;
       if (t == null) return const SizedBox.shrink();
       if (t.pointsToRunner <= 0) {
         return InfoBox.text(
-          'Paid in cash. No recognition hours to log for this errand.',
+          'Paid in cash. No points for community service hours.',
           tone: InfoTone.success,
         );
       }
@@ -219,23 +216,31 @@ class _LogHoursPanelState extends State<LogHoursPanel> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Log recognition hours',
+              'Points earned',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
             KeyValueRow('Points received', '${t.pointsToRunner}'),
             KeyValueRow(
-              'Hours earned',
-              fmtHours(t.hoursEarned),
-              bold: true,
-              valueColor: AppColors.success,
+              'Worth',
+              '${fmtHours(t.pointsToRunner / AppConstants.pointsPerHour)} '
+                  'hours once converted',
+            ),
+            const SizedBox(height: 6),
+            Text(
+              widget.errand.pointsCredited
+                  ? 'Added to your earned points. Convert them into community '
+                        'service hours from Points & Hours when you are ready.'
+                  : 'These points go to your earned points when you open '
+                        'Points & Hours, where you can convert them into '
+                        'community service hours.',
+              style: const TextStyle(color: AppColors.textMuted),
             ),
             const SizedBox(height: 12),
             CustomButton(
-              label: 'Submit for USG/OSA validation',
-              icon: Icons.upload_rounded,
-              isLoading: _loading,
-              onPressed: _submit,
+              label: 'Open Points & Hours',
+              icon: Icons.workspace_premium_outlined,
+              onPressed: () => _open(widget.errand.runnerId ?? t.runnerId),
             ),
           ],
         ),

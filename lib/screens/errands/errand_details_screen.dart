@@ -23,6 +23,7 @@ import 'errand_exit_cards.dart';
 import 'expired_errand_card.dart';
 import '../qr/handoff.dart';
 import '../ratings/rating_screens.dart';
+import '../student/post_errand_screen.dart';
 import 'payment_panel.dart';
 
 class ErrandDetailsScreen extends StatelessWidget {
@@ -158,6 +159,9 @@ class _Details extends StatelessWidget {
             icon: Icons.fact_check_outlined,
           ),
         );
+        if (e.canEdit && me != null) {
+          out.add(_EditButton(errand: e, student: me!));
+        }
         out.add(_CancelButton(errand: e));
       }
       if (s == AppConstants.statusDeclined) {
@@ -179,6 +183,9 @@ class _Details extends StatelessWidget {
             icon: Icons.hourglass_top_rounded,
           ),
         );
+        if (e.canEdit && me != null) {
+          out.add(_EditButton(errand: e, student: me!));
+        }
         out.add(_CancelButton(errand: e));
       }
       if (e.isRunning) {
@@ -500,6 +507,29 @@ class _ReceiptCard extends StatelessWidget {
 }
 
 // ------------------------------------------------------------ requester UI
+
+/// Opens the posting form filled with this errand, for changes before a
+/// runner takes it. Saving sends the errand back to USG/OSA review.
+class _EditButton extends StatelessWidget {
+  final ErrandModel errand;
+  final StudentModel student;
+  const _EditButton({required this.errand, required this.student});
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: CustomButton(
+      label: 'Edit errand',
+      icon: Icons.edit_outlined,
+      outlined: true,
+      onPressed: () => Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PostErrandScreen(student: student, editOf: errand),
+        ),
+      ),
+    ),
+  );
+}
 
 class _CancelButton extends StatelessWidget {
   final ErrandModel errand;

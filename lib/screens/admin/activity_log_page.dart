@@ -89,6 +89,8 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
         return _who(id);
       case 'report':
         return 'Report';
+      case 'conversion':
+        return 'Hours conversion CV-${id.length > 8 ? id.substring(0, 8).toUpperCase() : id.toUpperCase()}';
       default:
         return id;
     }
@@ -155,7 +157,9 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
   }
 
   @override
-  Widget build(BuildContext context) => StreamBuilder<List<Map<String, dynamic>>>(
+  Widget build(
+    BuildContext context,
+  ) => StreamBuilder<List<Map<String, dynamic>>>(
     stream: _activity,
     builder: (context, aSnap) => StreamBuilder<List<Map<String, dynamic>>>(
       stream: _logs,
@@ -267,10 +271,7 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
                     _target(l).toLowerCase().contains(q),
                 filters: [
                   ('All', (l) => true),
-                  (
-                    'Errands',
-                    (l) => l['targetType'] == 'errand',
-                  ),
+                  ('Errands', (l) => l['targetType'] == 'errand'),
                   (
                     'Accounts',
                     (l) =>
@@ -352,7 +353,10 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
                 card: (context, a) => CardBox(
                   child: Row(
                     children: [
-                      Icon(activityIcon('${a['type']}'), color: AppColors.primary),
+                      Icon(
+                        activityIcon('${a['type']}'),
+                        color: AppColors.primary,
+                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -360,7 +364,9 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
                           children: [
                             Text(
                               '${_event(a)} · ${_account(a)}',
-                              style: const TextStyle(fontWeight: FontWeight.w700),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                             Text(
                               '${fmtDateTime(((a['at'] ?? 0) as num).toInt())} · ${a['platform'] ?? ''}',

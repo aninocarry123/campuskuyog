@@ -9,8 +9,8 @@
     "test": "node --test test/push-core.test.js test/expire-core.test.js test/overdue-core.test.js test/attachments-core.test.js test/admin-core.test.js test/rate-limit.test.js test/cors.test.js"
   },
   "dependencies": {
-    "@netlify/blobs": "^10.7.13",
-    "firebase-admin": "^13.10.0"
+    "@netlify/blobs": "^11.1.12",
+    "firebase-admin": "^14.5.1"
   },
   "overrides": {
     "uuid": "^11.1.1"

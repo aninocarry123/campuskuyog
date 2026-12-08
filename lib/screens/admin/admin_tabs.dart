@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../models/errand_model.dart';
+import '../../models/hours_conversion.dart';
 import '../../models/social_models.dart';
 import '../../models/student_model.dart';
 import '../../models/transaction_model.dart';
-import '../../services/auth_service.dart';
 import '../../services/firestore_service.dart';
 import '../../utils/app_colors.dart';
 import '../../utils/app_constants.dart';
@@ -20,6 +20,9 @@ class AdminData {
   final Map<String, TransactionModel> tx; // by errandId
   final List<ReportModel> reports;
 
+  /// Earned points converted into community service hours.
+  final List<HoursConversion> conversions;
+
   /// The signed-in administrator.
   final String adminUid;
   const AdminData({
@@ -27,6 +30,7 @@ class AdminData {
     required this.students,
     required this.tx,
     this.reports = const [],
+    this.conversions = const [],
     this.adminUid = '',
   });
 
@@ -62,204 +66,6 @@ Future<void> _guard(BuildContext context, Future<void> Function() job) async {
     await job();
   } catch (e) {
     if (context.mounted) showMsg(context, errText(e));
-  }
-}
-
-// ---------------------------------------------------------------- Overview
-
-class AdminOverview extends StatelessWidget {
-  final AdminData data;
-  const AdminOverview({super.key, required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final fs = FirestoreService.instance;
-    final pending = data.errands
-        .where((e) => e.status == AppConstants.statusHoursPending)
-        .toList();
-    final validated = data.errands
-        .where((e) => e.status == AppConstants.statusApproved)
-        .toList();
-    final hours = validated.fold<double>(
-      0,
-      (sum, e) => sum + (data.tx[e.id]?.hoursEarned ?? 0),
-    );
-
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-      children: [
-        HeroCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'USG Admin Panel',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                AuthService.instance.currentUser?.email ?? '',
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Validate service hours and trace records.',
-                style: TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-            ],
-          ),
-        ),
-        StatRow([
-          StatTile(
-            '${pending.length}',
-            'Pending',
-            icon: Icons.hourglass_top_rounded,
-            color: AppColors.warning,
-          ),
-          StatTile(
-            '${validated.length}',
-            'Validated',
-            icon: Icons.verified_rounded,
-            color: AppColors.success,
-          ),
-          StatTile(fmtHours(hours), 'Hours', icon: Icons.schedule_rounded),
-        ]),
-        const SectionLabel('Service hours to validate'),
-        if (pending.isEmpty)
-          const CardBox(
-            child: EmptyState(
-              icon: Icons.task_alt_rounded,
-              title: 'All caught up',
-              message: 'Nothing is waiting for validation.',
-            ),
-          ),
-        for (final e in pending)
-          Builder(
-            builder: (context) {
-              final t = data.tx[e.id];
-              if (t == null) return const SizedBox.shrink();
-              return CardBox(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        IconBadge(categoryIcon(e.category), size: 44),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                data.label(e.runnerId),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 15,
-                                ),
-                              ),
-                              Text(
-                                '${e.number} · ${e.category}',
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  color: AppColors.textMuted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 22),
-                    KeyValueRow(
-                      'Hours',
-                      fmtHours(t.hoursEarned),
-                      bold: true,
-                      valueColor: AppColors.success,
-                    ),
-                    KeyValueRow('Points paid', '${t.pointsToRunner}'),
-                    KeyValueRow('Receipt', '₱${t.itemCost + t.serviceFee}'),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: CustomButton(
-                            label: 'Reject',
-                            outlined: true,
-                            color: AppColors.danger,
-                            onPressed: () =>
-                                _guard(context, () => fs.rejectHours(e, t)),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: CustomButton(
-                            label: 'Approve',
-                            color: AppColors.success,
-                            onPressed: () =>
-                                _guard(context, () => fs.approveHours(e, t)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        const SectionLabel('Validated hours record'),
-        if (validated.isEmpty)
-          const CardBox(
-            child: EmptyState(
-              icon: Icons.fact_check_outlined,
-              title: 'No records yet',
-              message: 'Approved service hours will be listed here.',
-            ),
-          ),
-        for (final e in validated)
-          CardBox(
-            child: Row(
-              children: [
-                const IconBadge(
-                  Icons.verified_rounded,
-                  color: AppColors.success,
-                  size: 40,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        data.label(e.runnerId),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      Text(
-                        '${e.number} · ${e.category}',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Text(
-                  '${fmtHours(data.tx[e.id]?.hoursEarned ?? 0)} hr',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.success,
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
   }
 }
 
@@ -594,8 +400,9 @@ class _AdminDatabaseState extends State<AdminDatabase> {
   _ArchivedWithin _within = _ArchivedWithin.any;
   bool _newestFirst = true;
   bool _archiving = false;
-  late final Stream<List<Map<String, dynamic>>> _admins =
-      FirestoreService.instance.watchAdmins();
+  late final Stream<List<Map<String, dynamic>>> _admins = FirestoreService
+      .instance
+      .watchAdmins();
 
   @override
   void dispose() {
@@ -639,7 +446,8 @@ class _AdminDatabaseState extends State<AdminDatabase> {
     // Undated (older) archives sort by creation date, after dated ones.
     int key(ErrandModel e) => e.archivedAt ?? e.createdAt;
     out.sort(
-      (a, b) => _newestFirst ? key(b).compareTo(key(a)) : key(a).compareTo(key(b)),
+      (a, b) =>
+          _newestFirst ? key(b).compareTo(key(a)) : key(a).compareTo(key(b)),
     );
     return out;
   }
@@ -816,7 +624,9 @@ class _AdminDatabaseState extends State<AdminDatabase> {
                   onSelected: (v) => setState(() => _category = v),
                 ),
                 _FilterMenu<String?>(
-                  label: _status == null ? 'All statuses' : statusLabel(_status!),
+                  label: _status == null
+                      ? 'All statuses'
+                      : statusLabel(_status!),
                   active: _status != null,
                   options: [
                     (null, 'All statuses'),
@@ -886,7 +696,8 @@ class _AdminDatabaseState extends State<AdminDatabase> {
               builder: (context, snap) {
                 final names = {
                   for (final a in snap.data ?? const <Map<String, dynamic>>[])
-                    '${a['uid']}': '${a['fullName'] ?? a['email'] ?? 'an admin'}',
+                    '${a['uid']}':
+                        '${a['fullName'] ?? a['email'] ?? 'an admin'}',
                 };
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -958,10 +769,7 @@ class _ArchivedCard extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             StatusPill(e.status),
-            const Icon(
-              Icons.chevron_right_rounded,
-              color: AppColors.textMuted,
-            ),
+            const Icon(Icons.chevron_right_rounded, color: AppColors.textMuted),
           ],
         ),
       ),

@@ -203,6 +203,7 @@ class NotificationList extends StatelessWidget {
     'message' => (Icons.chat_bubble_outline_rounded, AppColors.primary),
     'dispute' => (Icons.gavel_rounded, AppColors.danger),
     'verification' => (Icons.verified_user_outlined, AppColors.primary),
+    'hours' => (Icons.workspace_premium_outlined, AppColors.success),
     'new_errand' => (Icons.campaign_outlined, AppColors.accentDark),
     'expired' => (Icons.timer_off_outlined, AppColors.warning),
     _ => (Icons.notifications_none_rounded, AppColors.primary),

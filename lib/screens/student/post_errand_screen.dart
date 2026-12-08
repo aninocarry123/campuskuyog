@@ -20,7 +20,16 @@ class PostErrandScreen extends StatefulWidget {
   /// An expired errand to repost: its details fill the form, and once the
   /// new errand is created the old one is linked to it.
   final ErrandModel? repostOf;
-  const PostErrandScreen({super.key, required this.student, this.repostOf});
+
+  /// The requester's own errand to edit before a runner takes it. The form
+  /// is filled with its details; saving sends it back to USG/OSA review.
+  final ErrandModel? editOf;
+  const PostErrandScreen({
+    super.key,
+    required this.student,
+    this.repostOf,
+    this.editOf,
+  });
   @override
   State<PostErrandScreen> createState() => _PostErrandScreenState();
 }
@@ -49,11 +58,12 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
   bool _loading = false;
 
   bool get _purchase => _category != AppConstants.catDocs;
+  bool get _editing => widget.editOf != null;
 
   @override
   void initState() {
     super.initState();
-    final r = widget.repostOf;
+    final r = widget.editOf ?? widget.repostOf;
     if (r != null) {
       _title.text = r.title;
       _details.text = r.details;
@@ -68,6 +78,13 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       _receipt = r.receiptRequired;
       if (AppConstants.timeLimits.contains(r.timeLimitMinutes)) {
         _minutes = r.timeLimitMinutes;
+      }
+      // Editing keeps the current "deliver by" time while it is still
+      // comfortably ahead; otherwise the student picks a new one.
+      final ahead = DateTime.fromMillisecondsSinceEpoch(r.deadline);
+      if (_editing &&
+          ahead.isAfter(DateTime.now().add(const Duration(minutes: 10)))) {
+        _customDeadline = ahead;
       }
     }
     for (final c in [_title, _pickup, _dropoff, _cost, _limit, _reward]) {
@@ -110,7 +127,7 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
 
   ErrandModel get _preview => ErrandModel(
     id: 'preview',
-    number: 'NEW',
+    number: widget.editOf?.number ?? 'NEW',
     requesterId: widget.student.uid,
     category: _category,
     title: _title.text.trim().isEmpty
@@ -159,6 +176,7 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       return;
     }
     final e = _preview;
+    if (_editing) return _saveEdit(e);
     final ok = await confirmDialog(
       context,
       title: 'Publish this errand?',
@@ -216,6 +234,53 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       );
       Navigator.pop(context);
       openErrand(context, created.id);
+    } catch (err) {
+      if (mounted) showMsg(context, errText(err));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _saveEdit(ErrandModel e) async {
+    final original = widget.editOf!;
+    final wasLive = original.status == AppConstants.statusPosted;
+    final ok = await confirmDialog(
+      context,
+      title: 'Save changes to ${original.number}?',
+      message:
+          'Your errand goes back to USG/OSA for approval'
+          '${wasLive ? ' and is hidden from runners until it is approved again' : ''}. '
+          'You pay after hand-off: up to ₱${e.spendLimit} for items + '
+          '₱${e.serviceFee} reward.',
+      confirm: 'Save changes',
+      cancel: 'Keep editing',
+      body: ErrandCard(errand: e),
+    );
+    if (!ok || !mounted) return;
+    setState(() => _loading = true);
+    try {
+      await FirestoreService.instance.editOwnErrand(
+        original.id,
+        requesterId: widget.student.uid,
+        title: e.title,
+        details: e.details,
+        pickup: e.pickup,
+        dropoff: e.dropoff,
+        instructions: _notes.text.trim(),
+        itemCost: e.itemCost,
+        spendLimit: e.spendLimit,
+        reward: e.serviceFee,
+        receiptRequired: e.receiptRequired,
+        urgency: _urgency,
+        timeLimitMinutes: _limitMinutes,
+        deadlineAt: _deadlineMs,
+      );
+      if (!mounted) return;
+      showMsg(
+        context,
+        'Changes saved. ${original.number} is waiting for admin approval again.',
+      );
+      Navigator.pop(context);
     } catch (err) {
       if (mounted) showMsg(context, errText(err));
     } finally {
@@ -297,12 +362,14 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
     final color = categoryColor(c);
     return InkWell(
       borderRadius: BorderRadius.circular(16),
-      onTap: () => setState(() {
-        _category = c;
-        if (c == AppConstants.catDocs) _receipt = false;
-        // Canteen orders take no files.
-        if (!AttachmentRules.allowedFor(c)) _files = [];
-      }),
+      onTap: _editing
+          ? null
+          : () => setState(() {
+              _category = c;
+              if (c == AppConstants.catDocs) _receipt = false;
+              // Canteen orders take no files.
+              if (!AttachmentRules.allowedFor(c)) _files = [];
+            }),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
@@ -352,6 +419,15 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
           ],
         ],
       ),
+      if (_editing)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: InfoBox.text(
+            'The category cannot be changed. To change it, cancel this errand '
+            'and post a new one.',
+            icon: Icons.lock_outline_rounded,
+          ),
+        ),
       const SizedBox(height: 16),
       _field(
         'Errand title',
@@ -373,7 +449,12 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
         maxLength: 400,
         validator: requiredField,
       ),
-      if (AttachmentRules.allowedFor(_category))
+      if (AttachmentRules.allowedFor(_category) && _editing)
+        InfoBox.text(
+          'Add or remove files from the errand page.',
+          icon: Icons.attach_file_rounded,
+        )
+      else if (AttachmentRules.allowedFor(_category))
         AttachmentPickerSection(
           category: _category,
           files: _files,
@@ -585,13 +666,15 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
   @override
   Widget build(BuildContext context) {
     final submit = CustomButton(
-      label: 'Review & publish',
+      label: _editing ? 'Review & save changes' : 'Review & publish',
       icon: Icons.send_rounded,
       isLoading: _loading,
       onPressed: _submit,
     );
     return AppShell(
-      title: widget.repostOf == null
+      title: _editing
+          ? 'Edit ${widget.editOf!.number}'
+          : widget.repostOf == null
           ? 'Post new errand'
           : 'Repost ${widget.repostOf!.number}',
       showBack: true,

@@ -198,7 +198,7 @@ def txn(item_pay='cash', fee_pay='cash', item=100, fee=20, runner='run',
     t = {'id': 'e1', 'errandId': 'e1', 'requesterId': 'req',
          'runnerId': runner, 'itemCost': item, 'serviceFee': fee,
          'itemPayMethod': item_pay, 'feePayMethod': fee_pay,
-         'pointsToRunner': pts, 'hoursEarned': pts / 100,
+         'pointsToRunner': pts, 'hoursEarned': pts / 200,
          'createdAt': NOW_MS}
     t.update(changes)
     return t
@@ -354,6 +354,56 @@ def settle_log(action='settle_expense', admin='admin1'):
     return m_get_after('adminLogs/log2', log_entry(action, admin, 'e1'))
 
 
+def hours_pending(**changes):
+    return upd(errand('hours_pending', runner='run'), **changes)
+
+
+def decided(status, remarks='', by='admin1', at=NOW_MS):
+    """What FirestoreService.decideHours writes on the errand."""
+    return upd(hours_pending(), status=status, hoursReviewedBy=by,
+               hoursReviewedAt=at, hoursRemarks=remarks, hoursLogId='L1')
+
+
+def hours_tx():
+    # 120 points paid -> 0.6 hours (100 points = 30 minutes).
+    return m_get('transactions/e1', txn('points', 'points'))
+
+
+def runner_after(hours):
+    r = student('run', '2024000002')
+    r['serviceHours'] = hours
+    return m_get_after('students/run', r)
+
+
+def requester_after(points):
+    return m_get_after('students/req', student('req', '2024000001',
+                                               points=points))
+
+
+def settled_hours(base=None, by='admin1', remark='Processed by OSA',
+                  at=NOW_MS):
+    """What FirestoreService.settleHours writes on an approved errand."""
+    return upd(base or decided('approved'), hoursSettledBy=by,
+               hoursSettledAt=at, hoursSettlementRemark=remark,
+               hoursSettleLogId='L2')
+
+
+def settle_hours_log(action='settle_hours', admin='admin1'):
+    return m_get_after('adminLogs/L2', log_entry(action, admin, 'e1'))
+
+
+def edit(e, **changes):
+    """What FirestoreService.editOwnErrand writes: new details, back to
+    review, edit time and count."""
+    d = upd(e, title='Pancit + iced tea', details='2 meals', pickup='Stall 2',
+            dropoff='Gym', itemCost=150, spendLimit=180, serviceFee=25,
+            urgency='needed_now', timeLimitMinutes=60,
+            deadlineAt=NOW_MS + 3600000, status='pending', editedAt=NOW_MS,
+            editCount=e.get('editCount', 0) + 1)
+    d.update(changes)
+    return d
+
+
 def renew(e, minutes=30):
     """What FirestoreService.renewErrand writes."""
     return upd(e, status='posted', timeLimitMinutes=minutes, renewedAt=NOW_MS,
@@ -367,6 +417,56 @@ inprog_r = errand('in_progress', runner='run', has_receipt=True)
 awaiting = errand('awaiting_delivery', runner='run', has_receipt=True,
                   actual=100)
 handed = errand('handed_off', runner='run', has_receipt=True, actual=100)
+
+# --- points-to-hours conversion
+
+def runner_doc(earned=None, **changes):
+    r = student('run', '2024000002')
+    if earned is not None:
+        r['earnedPoints'] = earned
+    r.update(changes)
+    return r
+
+
+def paid_run(**changes):
+    return upd(errand('paid', runner='run'), **changes)
+
+
+def credited_errand(**changes):
+    """What FirestoreService.creditEarnedPoints writes on the errand."""
+    return upd(paid_run(pointsCredited=True, pointsCreditedAt=NOW_MS),
+               **changes)
+
+
+def conversion(points=120, status='pending', uid='run', **changes):
+    """What FirestoreService.convertPoints creates (120 points = 0.6 h)."""
+    d = {'id': 'c1', 'uid': uid, 'points': points, 'hours': points / 200,
+         'status': status, 'createdAt': NOW_MS}
+    d.update(changes)
+    return d
+
+
+def conv_decided(status, remarks='', by='admin1', at=NOW_MS):
+    """What FirestoreService.decideConversion writes."""
+    return upd(conversion(), status=status, reviewedBy=by, reviewedAt=at,
+               remarks=remarks, logId='L1')
+
+
+def conv_settled(by='admin1', remark='Processed by OSA', at=NOW_MS):
+    """What FirestoreService.settleConversion writes."""
+    return upd(conv_decided('approved'), settledBy=by, settledAt=at,
+               settlementRemark=remark, settleLogId='L2')
+
+
+def conv_log(action, admin='admin1', lid='L1'):
+    return m_get_after(f'adminLogs/{lid}',
+                       upd(log_entry(action, admin, 'c1'),
+                           targetType='conversion'))
+
+
+def run_after(**changes):
+    return m_get_after('students/run', runner_doc(**changes))
+
 
 _late_fixtures()
 CASES = [
@@ -544,6 +644,14 @@ CASES = [
          'admin1', resource=posted, new=archive(posted)),
     case('archive: student cannot archive', DENY, 'update', 'errands/e1',
          'req', resource=declined, new=archive(declined, by='req')),
+    # Points & hours: a runner still reads errands it ran after archiving
+    # (the runner field is cleared), so its hours stay listed.
+    case('archived: former runner reads approved errand', ALLOW, 'get',
+         'errands/e1', 'run',
+         resource=archive(errand('approved', runner='run'))),
+    case('archived: former runner reads rejected errand', ALLOW, 'get',
+         'errands/e1', 'run',
+         resource=archive(errand('rejected', runner='run'))),
     case('archive: must name the archiving admin', DENY, 'update',
          'errands/e1', 'admin1', resource=declined,
          new=archive(declined, by='admin2')),
@@ -631,6 +739,59 @@ CASES = [
     case('renew: not after it was reposted', DENY, 'update', 'errands/e1',
          'req', resource=upd(expired, repostedAs='e2'),
          new=renew(upd(expired, repostedAs='e2'))),
+    # --- requester edits their own errand before a runner takes it
+    case('edit: requester edits a pending errand', ALLOW, 'update',
+         'errands/e1', 'req', resource=pending, new=edit(pending)),
+    case('edit: requester edits an approved, untaken errand (back to review)',
+         ALLOW, 'update', 'errands/e1', 'req', resource=posted,
+         new=edit(posted)),
+    case('edit: cannot keep it live (must go back to review)', DENY,
+         'update', 'errands/e1', 'req', resource=posted,
+         new=edit(posted, status='posted')),
+    case('edit: someone else cannot edit it', DENY, 'update', 'errands/e1',
+         'run', resource=pending, new=edit(pending)),
+    case('edit: suspended requester cannot edit', DENY, 'update',
+         'errands/e1', 'sus', resource=upd(pending, requesterId='sus'),
+         new=edit(upd(pending, requesterId='sus'))),
+    case('edit: not after a runner accepted it', DENY, 'update',
+         'errands/e1', 'req', resource=accepted, new=edit(accepted)),
+    case('edit: not after the deadline passed', DENY, 'update',
+         'errands/e1', 'req', resource=late, new=edit(late)),
+    case('edit: not a declined errand', DENY, 'update', 'errands/e1', 'req',
+         resource=declined, new=edit(declined)),
+    case('edit: not an expired errand', DENY, 'update', 'errands/e1', 'req',
+         resource=expired, new=edit(expired)),
+    case('edit: category cannot change', DENY, 'update', 'errands/e1',
+         'req', resource=pending,
+         new=edit(pending, category='Printing / Photocopy')),
+    case('edit: cannot assign a runner', DENY, 'update', 'errands/e1', 'req',
+         resource=pending, new=edit(pending, runnerId='run')),
+    case('edit: reward below the minimum refused', DENY, 'update',
+         'errands/e1', 'req', resource=pending,
+         new=edit(pending, serviceFee=4)),
+    case('edit: spending limit below the item cost refused', DENY, 'update',
+         'errands/e1', 'req', resource=pending,
+         new=edit(pending, itemCost=200, spendLimit=100)),
+    case('edit: oversized title refused', DENY, 'update', 'errands/e1',
+         'req', resource=pending, new=edit(pending, title='x' * 121)),
+    case('edit: deadline must be ahead', DENY, 'update', 'errands/e1', 'req',
+         resource=pending, new=edit(pending, deadlineAt=NOW_MS - 1000)),
+    case('edit: deadline at most a day ahead', DENY, 'update', 'errands/e1',
+         'req', resource=pending,
+         new=edit(pending, deadlineAt=NOW_MS + 2 * 86400000)),
+    case('edit: back-dated edit time refused', DENY, 'update', 'errands/e1',
+         'req', resource=pending,
+         new=edit(pending, editedAt=NOW_MS - 86400000)),
+    case('edit: count must go up by one', DENY, 'update', 'errands/e1',
+         'req', resource=pending, new=edit(pending, editCount=0)),
+    case('edit: at most 5 times', DENY, 'update', 'errands/e1', 'req',
+         resource=upd(pending, editCount=5),
+         new=edit(upd(pending, editCount=5))),
+    case('edit: cannot forge review fields', DENY, 'update', 'errands/e1',
+         'req', resource=pending, new=edit(pending, reviewedBy='admin1')),
+    case('edit: not an archived errand', DENY, 'update', 'errands/e1', 'req',
+         resource=upd(pending, archived=True),
+         new=edit(upd(pending, archived=True))),
     case('repost: requester links the new errand', ALLOW, 'update',
          'errands/e1', 'req', resource=expired,
          new=upd(expired, repostedAs='e2')),
@@ -1069,6 +1230,319 @@ CASES = [
          'sus', resource=upd(errand('cancelled'), runnerId=None),
          new=upd(errand('cancelled'), status='accepted', runnerId='sus')),
 
+    # --- community service hours: submission and USG/OSA decision
+    case('hours: runner submits with a submission id', ALLOW, 'update',
+         'errands/e1', 'run', resource=errand('paid', runner='run'),
+         new=upd(errand('paid', runner='run'), status='hours_pending',
+                 hoursSubmissionId='S1', hoursSubmittedAt=NOW_MS)),
+    case('hours: old app submits the status alone', ALLOW, 'update',
+         'errands/e1', 'run', resource=errand('paid', runner='run'),
+         new=upd(errand('paid', runner='run'), status='hours_pending')),
+    case('hours: submission time must be now', DENY, 'update', 'errands/e1',
+         'run', resource=errand('paid', runner='run'),
+         new=upd(errand('paid', runner='run'), status='hours_pending',
+                 hoursSubmissionId='S1', hoursSubmittedAt=NOW_MS - 86400000)),
+    case('hours: cannot submit twice', DENY, 'update', 'errands/e1', 'run',
+         resource=hours_pending(hoursSubmissionId='S1'),
+         new=hours_pending(hoursSubmissionId='S2', hoursSubmittedAt=NOW_MS)),
+    case('hours: runner cannot approve own hours', DENY, 'update',
+         'errands/e1', 'run', resource=hours_pending(),
+         new=decided('approved'),
+         mocks=[hours_tx(), log_after('approve_hours', admin='run'),
+                runner_after(0.6)]),
+    case('hours: runner cannot fake a review while submitting', DENY,
+         'update', 'errands/e1', 'run', resource=errand('paid', runner='run'),
+         new=upd(errand('paid', runner='run'), status='hours_pending',
+                 hoursReviewedBy='run')),
+    case('hours: admin approves, exact hours added, logged', ALLOW,
+         'update', 'errands/e1', 'admin1', resource=hours_pending(),
+         new=decided('approved'),
+         mocks=[hours_tx(), log_after('approve_hours'), runner_after(0.6)]),
+    case('hours: approve must add exactly the earned hours', DENY,
+         'update', 'errands/e1', 'admin1', resource=hours_pending(),
+         new=decided('approved'),
+         mocks=[hours_tx(), log_after('approve_hours'), runner_after(1.2)]),
+    case('hours: approve needs its audit entry', DENY, 'update',
+         'errands/e1', 'admin1', resource=hours_pending(),
+         new=decided('approved'), mocks=[hours_tx(), runner_after(0.6)]),
+    case('hours: approve with a reject log entry is refused', DENY,
+         'update', 'errands/e1', 'admin1', resource=hours_pending(),
+         new=decided('approved'),
+         mocks=[hours_tx(), log_after('reject_hours'), runner_after(0.6)]),
+    case('hours: cannot be decided twice', DENY, 'update', 'errands/e1',
+         'admin1', resource=decided('approved'),
+         new=decided('rejected', 'Not eligible'),
+         mocks=[hours_tx(), log_after('reject_hours'),
+                requester_after(620)]),
+    case('hours: admin rejects with a reason, points refunded', ALLOW,
+         'update', 'errands/e1', 'admin1', resource=hours_pending(),
+         new=decided('rejected', 'Errand was not community service'),
+         mocks=[hours_tx(), log_after('reject_hours'),
+                requester_after(620)]),
+    case('hours: reject needs a reason', DENY, 'update', 'errands/e1',
+         'admin1', resource=hours_pending(), new=decided('rejected', ''),
+         mocks=[hours_tx(), log_after('reject_hours'),
+                requester_after(620)]),
+    case('hours: reject must refund exactly the points paid', DENY,
+         'update', 'errands/e1', 'admin1', resource=hours_pending(),
+         new=decided('rejected', 'Not eligible'),
+         mocks=[hours_tx(), log_after('reject_hours'),
+                requester_after(500)]),
+    case('hours: decision must name the deciding admin', DENY, 'update',
+         'errands/e1', 'admin1', resource=hours_pending(),
+         new=decided('approved', by='admin2'),
+         mocks=[hours_tx(), log_after('approve_hours'), runner_after(0.6)]),
+    case('hours: review fields cannot be edited afterwards', DENY,
+         'update', 'errands/e1', 'admin1',
+         resource=decided('approved'),
+         new=upd(decided('approved'), hoursRemarks='changed later')),
+    # --- community service hours settlement (after approval)
+    case('settle: admin marks approved hours settled, logged', ALLOW,
+         'update', 'errands/e1', 'admin1', resource=decided('approved'),
+         new=settled_hours(), mocks=[settle_hours_log()]),
+    case('settle: remark is optional', ALLOW, 'update', 'errands/e1',
+         'admin1', resource=decided('approved'),
+         new=settled_hours(remark=''), mocks=[settle_hours_log()]),
+    case('settle: needs its audit entry', DENY, 'update', 'errands/e1',
+         'admin1', resource=decided('approved'), new=settled_hours()),
+    case('settle: wrong audit action refused', DENY, 'update',
+         'errands/e1', 'admin1', resource=decided('approved'),
+         new=settled_hours(), mocks=[settle_hours_log('approve_hours')]),
+    case('settle: runner cannot settle own hours', DENY, 'update',
+         'errands/e1', 'run', resource=decided('approved'),
+         new=settled_hours(by='run'),
+         mocks=[settle_hours_log(admin='run')]),
+    case('settle: requester cannot settle', DENY, 'update', 'errands/e1',
+         'req', resource=decided('approved'), new=settled_hours(by='req'),
+         mocks=[settle_hours_log(admin='req')]),
+    case('settle: rejected hours cannot be settled', DENY, 'update',
+         'errands/e1', 'admin1',
+         resource=decided('rejected', 'Not eligible'),
+         new=settled_hours(decided('rejected', 'Not eligible')),
+         mocks=[settle_hours_log()]),
+    case('settle: pending hours cannot be settled', DENY, 'update',
+         'errands/e1', 'admin1', resource=hours_pending(),
+         new=settled_hours(hours_pending()), mocks=[settle_hours_log()]),
+    case('settle: cannot be settled twice', DENY, 'update', 'errands/e1',
+         'admin1', resource=settled_hours(),
+         new=settled_hours(remark='again'), mocks=[settle_hours_log()]),
+    case('settle: must name the settling admin', DENY, 'update',
+         'errands/e1', 'admin1', resource=decided('approved'),
+         new=settled_hours(by='admin2'), mocks=[settle_hours_log()]),
+    case('settle: time must be now', DENY, 'update', 'errands/e1',
+         'admin1', resource=decided('approved'),
+         new=settled_hours(at=NOW_MS - 86400000),
+         mocks=[settle_hours_log()]),
+    case('settle: cannot change the decision at the same time', DENY,
+         'update', 'errands/e1', 'admin1', resource=decided('approved'),
+         new=upd(settled_hours(), hoursRemarks='edited'),
+         mocks=[settle_hours_log()]),
+    case('settle: cannot change the status', DENY, 'update', 'errands/e1',
+         'admin1', resource=decided('approved'),
+         new=upd(settled_hours(), status='rejected'),
+         mocks=[settle_hours_log()]),
+    case('settle: admin cannot set settlement fields without the log',
+         DENY, 'update', 'errands/e1', 'admin1',
+         resource=decided('approved'),
+         new=upd(decided('approved'), hoursSettledAt=NOW_MS)),
+    # --- earned points (runner) and conversion into hours
+    case('register: cannot start with earned points', DENY, 'create',
+         'students/u9', 'u9',
+         new=upd(student('u9', '2024999999', 'unsubmitted'),
+                 earnedPoints=1000)),
+    case('earn: runner credits a paid errand to the earned balance', ALLOW,
+         'update', 'students/run', 'run', resource=runner_doc(100),
+         new=runner_doc(220, lastCreditedErrand='e1'),
+         mocks=[m_get('errands/e1', paid_run()),
+                m_get_after('errands/e1', credited_errand()), hours_tx()]),
+    case('earn: errand side, marked credited with the balance', ALLOW,
+         'update', 'errands/e1', 'run', resource=paid_run(),
+         new=credited_errand(),
+         mocks=[run_after(earned=120, lastCreditedErrand='e1')]),
+    case('earn: must add exactly the points paid', DENY, 'update',
+         'students/run', 'run', resource=runner_doc(100),
+         new=runner_doc(400, lastCreditedErrand='e1'),
+         mocks=[m_get('errands/e1', paid_run()),
+                m_get_after('errands/e1', credited_errand()), hours_tx()]),
+    case('earn: cannot credit the same errand twice', DENY, 'update',
+         'students/run', 'run', resource=runner_doc(220,
+                                                    lastCreditedErrand='e1'),
+         new=runner_doc(340, lastCreditedErrand='e1'),
+         mocks=[m_get('errands/e1', credited_errand()),
+                m_get_after('errands/e1', credited_errand()), hours_tx()]),
+    case('earn: errand cannot be marked credited twice', DENY, 'update',
+         'errands/e1', 'run', resource=credited_errand(),
+         new=credited_errand(pointsCreditedAt=NOW_MS + 1000),
+         mocks=[run_after(earned=240, lastCreditedErrand='e1')]),
+    case("earn: cannot credit another runner's errand", DENY, 'update',
+         'students/run', 'run', resource=runner_doc(0),
+         new=runner_doc(120, lastCreditedErrand='e1'),
+         mocks=[m_get('errands/e1', upd(errand('paid', runner='other'))),
+                m_get_after('errands/e1',
+                            upd(errand('paid', runner='other'),
+                                pointsCredited=True)),
+                hours_tx()]),
+    case('earn: balance needs the errand marked in the same write', DENY,
+         'update', 'students/run', 'run', resource=runner_doc(0),
+         new=runner_doc(120, lastCreditedErrand='e1'),
+         mocks=[m_get('errands/e1', paid_run()),
+                m_get_after('errands/e1', paid_run()), hours_tx()]),
+    case('earn: errand already sent the old way cannot be credited', DENY,
+         'update', 'students/run', 'run', resource=runner_doc(0),
+         new=runner_doc(120, lastCreditedErrand='e1'),
+         mocks=[m_get('errands/e1', hours_pending()),
+                m_get_after('errands/e1',
+                            hours_pending(pointsCredited=True)),
+                hours_tx()]),
+    case('earn: runner cannot simply raise the balance', DENY, 'update',
+         'students/run', 'run', resource=runner_doc(0),
+         new=runner_doc(9999)),
+    case('earn: requester cannot credit the runner', DENY, 'update',
+         'students/run', 'req', resource=runner_doc(0),
+         new=runner_doc(120, lastCreditedErrand='e1'),
+         mocks=[m_get('errands/e1', paid_run()),
+                m_get_after('errands/e1', credited_errand()), hours_tx()]),
+    case('earn: errand side needs the balance update', DENY, 'update',
+         'errands/e1', 'run', resource=paid_run(), new=credited_errand(),
+         mocks=[run_after(earned=0)]),
+    case('earn: requester cannot mark the errand credited', DENY,
+         'update', 'errands/e1', 'req', resource=paid_run(),
+         new=credited_errand(),
+         mocks=[run_after(earned=120, lastCreditedErrand='e1')]),
+    case('earn: admin cannot mark an errand credited directly', DENY,
+         'update', 'errands/e1', 'admin1', resource=paid_run(),
+         new=credited_errand()),
+    case('earn: credited errand cannot also be submitted the old way',
+         DENY, 'update', 'errands/e1', 'run', resource=credited_errand(),
+         new=credited_errand(status='hours_pending', hoursSubmissionId='S1',
+                             hoursSubmittedAt=NOW_MS)),
+    case('earn: uncredited paid errand can still be submitted (old app)',
+         ALLOW, 'update', 'errands/e1', 'run', resource=paid_run(),
+         new=paid_run(status='hours_pending', hoursSubmissionId='S1',
+                      hoursSubmittedAt=NOW_MS)),
+    case('convert: runner creates a pending conversion', ALLOW, 'create',
+         'hoursConversions/c1', 'run', new=conversion(),
+         mocks=[run_after(earned=180, lastConversionId='c1')]),
+    case('convert: balance drops by exactly the converted points', ALLOW,
+         'update', 'students/run', 'run', resource=runner_doc(300),
+         new=runner_doc(180, lastConversionId='c1'),
+         mocks=[m_get_after('hoursConversions/c1', conversion())]),
+    case('convert: balance must drop by the full amount', DENY, 'update',
+         'students/run', 'run', resource=runner_doc(300),
+         new=runner_doc(250, lastConversionId='c1'),
+         mocks=[m_get_after('hoursConversions/c1', conversion())]),
+    case('convert: cannot convert more than the balance', DENY, 'update',
+         'students/run', 'run', resource=runner_doc(100),
+         new=runner_doc(-20, lastConversionId='c1'),
+         mocks=[m_get_after('hoursConversions/c1', conversion())]),
+    case('convert: an existing conversion cannot be reused', DENY,
+         'update', 'students/run', 'run', resource=runner_doc(300),
+         new=runner_doc(180, lastConversionId='c1'),
+         mocks=[m_get_after('hoursConversions/c1', conversion()),
+                m_exists('hoursConversions/c1')]),
+    case("convert: cannot spend balance on someone else's conversion",
+         DENY, 'update', 'students/run', 'run', resource=runner_doc(300),
+         new=runner_doc(180, lastConversionId='c1'),
+         mocks=[m_get_after('hoursConversions/c1', conversion(uid='req'))]),
+    case('convert: rate is fixed (100 points = 30 minutes)', DENY,
+         'create', 'hoursConversions/c1', 'run',
+         new=conversion(hours=1.2),
+         mocks=[run_after(earned=180, lastConversionId='c1')]),
+    case('convert: must start pending', DENY, 'create',
+         'hoursConversions/c1', 'run', new=conversion(status='approved'),
+         mocks=[run_after(earned=180, lastConversionId='c1')]),
+    case('convert: needs the balance drop in the same write', DENY,
+         'create', 'hoursConversions/c1', 'run', new=conversion(),
+         mocks=[run_after(earned=300)]),
+    case('convert: cannot convert for another student', DENY, 'create',
+         'hoursConversions/c1', 'req', new=conversion(),
+         mocks=[run_after(earned=180, lastConversionId='c1')]),
+    case('convert: zero points refused', DENY, 'create',
+         'hoursConversions/c1', 'run', new=conversion(points=0),
+         mocks=[run_after(earned=300, lastConversionId='c1')]),
+    case('convert: cannot add review fields', DENY, 'create',
+         'hoursConversions/c1', 'run',
+         new=conversion(reviewedBy='run'),
+         mocks=[run_after(earned=180, lastConversionId='c1')]),
+    case('convert: owner reads own conversion', ALLOW, 'get',
+         'hoursConversions/c1', 'run', resource=conversion()),
+    case("convert: other students cannot read it", DENY, 'get',
+         'hoursConversions/c1', 'req', resource=conversion()),
+    case('convert: admin reads conversions', ALLOW, 'get',
+         'hoursConversions/c1', 'admin1', resource=conversion()),
+    case('convert: admin approves, exact hours added, logged', ALLOW,
+         'update', 'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=conv_decided('approved'),
+         mocks=[conv_log('approve_conversion'), run_after(serviceHours=0.6)]),
+    case('convert: approve must add exactly its hours', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=conv_decided('approved'),
+         mocks=[conv_log('approve_conversion'), run_after(serviceHours=5)]),
+    case('convert: approve needs its audit entry', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=conv_decided('approved'), mocks=[run_after(serviceHours=0.6)]),
+    case('convert: runner cannot approve own conversion', DENY, 'update',
+         'hoursConversions/c1', 'run', resource=conversion(),
+         new=conv_decided('approved', by='run'),
+         mocks=[conv_log('approve_conversion', admin='run'),
+                run_after(serviceHours=0.6)]),
+    case('convert: reject with reason returns points to the runner', ALLOW,
+         'update', 'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=conv_decided('rejected', 'Errands not eligible'),
+         mocks=[conv_log('reject_conversion'), run_after(earned=120)]),
+    case('convert: reject needs a reason', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=conv_decided('rejected', ''),
+         mocks=[conv_log('reject_conversion'), run_after(earned=120)]),
+    case('convert: reject must restore the runner balance', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=conv_decided('rejected', 'Not eligible'),
+         mocks=[conv_log('reject_conversion'), run_after(earned=0),
+                requester_after(620)]),
+    case('convert: cannot be decided twice', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conv_decided('approved'),
+         new=conv_decided('rejected', 'Changed my mind'),
+         mocks=[conv_log('reject_conversion'), run_after(earned=120)]),
+    case('convert: points cannot change while deciding', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=upd(conv_decided('approved'), points=999),
+         mocks=[conv_log('approve_conversion'), run_after(serviceHours=0.6)]),
+    case('convert: admin marks approved conversion settled', ALLOW,
+         'update', 'hoursConversions/c1', 'admin1',
+         resource=conv_decided('approved'), new=conv_settled(),
+         mocks=[conv_log('settle_conversion', lid='L2')]),
+    case('convert: settle needs its audit entry', DENY, 'update',
+         'hoursConversions/c1', 'admin1',
+         resource=conv_decided('approved'), new=conv_settled()),
+    case('convert: cannot be settled twice', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conv_settled(),
+         new=conv_settled(remark='again'),
+         mocks=[conv_log('settle_conversion', lid='L2')]),
+    case('convert: rejected conversion cannot be settled', DENY, 'update',
+         'hoursConversions/c1', 'admin1',
+         resource=conv_decided('rejected', 'No'),
+         new=upd(conv_decided('rejected', 'No'), settledBy='admin1',
+                 settledAt=NOW_MS, settlementRemark='', settleLogId='L2'),
+         mocks=[conv_log('settle_conversion', lid='L2')]),
+    case('convert: pending conversion cannot be settled', DENY, 'update',
+         'hoursConversions/c1', 'admin1', resource=conversion(),
+         new=upd(conversion(), settledBy='admin1', settledAt=NOW_MS,
+                 settlementRemark='', settleLogId='L2'),
+         mocks=[conv_log('settle_conversion', lid='L2')]),
+    case('convert: runner cannot settle', DENY, 'update',
+         'hoursConversions/c1', 'run', resource=conv_decided('approved'),
+         new=conv_settled(by='run'),
+         mocks=[conv_log('settle_conversion', admin='run', lid='L2')]),
+    case('convert: never deleted, even by admins', DENY, 'delete',
+         'hoursConversions/c1', 'admin1', resource=conversion()),
+    case('convert: runner cannot delete own conversion', DENY, 'delete',
+         'hoursConversions/c1', 'run', resource=conversion()),
+    case('convert: runner leaves themselves a conversion receipt', ALLOW,
+         'create', 'notifications/n9', 'run',
+         new=upd(notif(to='run', frm='run', type_='hours'), errandId=None)),
+    case('convert: receipt type cannot be sent to someone else', DENY,
+         'create', 'notifications/n9', 'run',
+         new=upd(notif(to='req', frm='run', type_='hours'), errandId=None)),
     # --- payment, cancel, dispute
     case('requester pays (points -> paid)', ALLOW, 'update', 'errands/e1',
          'req', resource=handed, new=upd(handed, status='paid'),
@@ -1095,6 +1569,17 @@ CASES = [
     case('tx: points not actually deducted', DENY, 'create',
          'transactions/e1', 'req', new=txn('points', 'points'),
          mocks=[errand_mock(handed), balance_after(500)]),
+    # 120 points: 0.6 h at the new rate (100 points = 30 minutes); 1.2 h
+    # at the old rate is still allowed during the switch-over.
+    case('tx: hours at the new rate (100 points = 30 min)', ALLOW, 'create',
+         'transactions/e1', 'req', new=txn('points', 'points', hoursEarned=0.6),
+         mocks=[errand_mock(handed), balance_after(380)]),
+    case('tx: old rate still accepted during switch-over', ALLOW, 'create',
+         'transactions/e1', 'req', new=txn('points', 'points', hoursEarned=1.2),
+         mocks=[errand_mock(handed), balance_after(380)]),
+    case('tx: any other hours are refused', DENY, 'create',
+         'transactions/e1', 'req', new=txn('points', 'points', hoursEarned=0.9),
+         mocks=[errand_mock(handed), balance_after(380)]),
     case('tx: inflated service hours', DENY, 'create', 'transactions/e1',
          'req', new=txn('points', 'points', hoursEarned=50.0),
          mocks=[errand_mock(handed), balance_after(380)]),

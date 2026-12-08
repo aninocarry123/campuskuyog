@@ -387,3 +387,24 @@ python tool/firestore_backup.py restore backups/<file> --yes
 Run a backup at least weekly and before every rules or functions deployment.
 Backup files contain personal data: keep them private. They are excluded from
 git.
+
+**Automatic weekly backup.** A Windows scheduled task, "CampusKuyog weekly
+backup", runs `tool/scheduled_backup.cmd` every Sunday at 8 PM (or at the next
+start if the PC was off) and logs to `backups/backup-log.txt`. To set it up on
+another PC (PowerShell):
+
+```powershell
+$a = New-ScheduledTaskAction -Execute cmd.exe -Argument '/c "<project>\tool\scheduled_backup.cmd"'
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 8pm
+Register-ScheduledTask -TaskName 'CampusKuyog weekly backup' -Action $a -Trigger $t `
+  -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable)
+```
+
+**Restore test without touching live data.** Restores a backup into the free
+Firestore emulator (Java 21 or newer; Android Studio's bundled Java works) and
+checks every document came back identical:
+
+```bash
+firebase emulators:exec --only firestore --project demo-campuskuyog \
+  "python tool/restore_test.py backups/<file>.json"
+```

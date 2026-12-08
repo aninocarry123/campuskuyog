@@ -232,7 +232,7 @@ String statusHelp(String s) {
     case AppConstants.statusHandedOff:
       return 'Hand-off confirmed. Settle payment with the runner.';
     case AppConstants.statusPaid:
-      return 'Payment recorded. Waiting for the runner to submit service hours.';
+      return "Payment recorded. The points go to the runner's earned points.";
     case AppConstants.statusHoursPending:
       return 'Hours submitted. Waiting for USG/OSA admin approval.';
     case AppConstants.statusApproved:
@@ -375,8 +375,12 @@ Future<bool> confirmDialog(
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440),
+      // A fixed width (440, less on narrow screens): AlertDialog measures
+      // its content's natural width, which rows that size themselves to
+      // the space they get (KeyValueRow) cannot report, and the dialog
+      // then failed to draw (grey screen when accepting an errand).
+      content: SizedBox(
+        width: (MediaQuery.sizeOf(c).width - 128).clamp(200, 440).toDouble(),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,

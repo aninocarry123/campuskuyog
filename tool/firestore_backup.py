@@ -16,6 +16,13 @@ Usage (from the project folder):
     python tool/firestore_backup.py restore backups/<file>  # dry run
     python tool/firestore_backup.py restore backups/<file> --yes
     python tool/firestore_backup.py restore backups/<file> --yes --only errands
+    python tool/firestore_backup.py compare backups/<a> backups/<b>
+
+Restore test without touching live data (Firestore emulator, free):
+    firebase emulators:exec --only firestore --project demo-campuskuyog
+        "python tool/firestore_backup.py --project demo-campuskuyog
+         --emulator 127.0.0.1:8080 restore backups/<file> --yes"
+    (tool/restore_test.py does this and compares every document.)
 
 Restore overwrites each backed-up document with its saved contents. It does
 not delete documents created after the backup was taken.
@@ -59,10 +66,19 @@ def refresh_token():
 
 
 class Client:
-    def __init__(self, project):
+    def __init__(self, project, emulator=None):
         self.root = f'projects/{project}/databases/(default)/documents'
-        self.token = read_token()
-        self.retried = False
+        self.api = API
+        if emulator:
+            # Local Firestore emulator: never the live database. "owner"
+            # is the emulator's admin token (security rules not applied).
+            if not project.startswith('demo-'):
+                sys.exit('Use a demo-... project id with --emulator.')
+            self.api = f'http://{emulator}/v1'
+            self.token = 'owner'
+        else:
+            self.token = read_token()
+        self.retried = self.token == 'owner'
 
     def call(self, method, url, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -81,13 +97,21 @@ class Client:
             detail = e.read().decode()[:500]
             sys.exit(f'Firestore API error {e.code}: {detail}')
 
+    def path(self, name):
+        """A document name for a URL: IDs may hold ':' (phone notification
+        tokens), which must be encoded or the API reads it as a method."""
+        if name == self.root:
+            return name
+        rest = name[len(self.root) + 1:]
+        return f'{self.root}/{urllib.parse.quote(rest, safe="/")}'
+
     def collection_ids(self, parent):
         ids, page = [], None
         while True:
             body = {'pageSize': 300}
             if page:
                 body['pageToken'] = page
-            res = self.call('POST', f'{API}/{parent}:listCollectionIds', body)
+            res = self.call('POST', f'{self.api}/{self.path(parent)}:listCollectionIds', body)
             ids += res.get('collectionIds', [])
             page = res.get('nextPageToken')
             if not page:
@@ -99,7 +123,7 @@ class Client:
             q = {'pageSize': '300', 'showMissing': 'true'}
             if page:
                 q['pageToken'] = page
-            url = (f'{API}/{parent}/{urllib.parse.quote(collection)}?'
+            url = (f'{self.api}/{self.path(parent)}/{urllib.parse.quote(collection)}?'
                    + urllib.parse.urlencode(q))
             res = self.call('GET', url)
             yield from res.get('documents', [])
@@ -122,7 +146,7 @@ def relative(name, root):
 
 
 def backup(args):
-    c = Client(args.project)
+    c = Client(args.project, args.emulator)
     docs = []
     for d in c.walk(c.root):
         docs.append({'path': relative(d['name'], c.root),
@@ -181,10 +205,10 @@ def restore(args):
     if not args.yes:
         print('\nDry run only. Add --yes to write them.')
         return
-    c = Client(args.project)
+    c = Client(args.project, args.emulator)
     for i in range(0, len(docs), 400):
         chunk = docs[i:i + 400]
-        res = c.call('POST', f'{API}/{c.root}:batchWrite', {'writes': [
+        res = c.call('POST', f'{c.api}/{c.root}:batchWrite', {'writes': [
             {'update': {'name': f"{c.root}/{d['path']}", 'fields': d['fields']}}
             for d in chunk]})
         failed = [s for s in res.get('status', []) if s.get('code')]
@@ -194,9 +218,27 @@ def restore(args):
     print('Restore complete.')
 
 
+def compare(args):
+    """Every document in backup A is in backup B with the same fields."""
+    a = {d['path']: d['fields'] for d in load(args.a)['documents']}
+    b = {d['path']: d['fields'] for d in load(args.b)['documents']}
+    missing = sorted(set(a) - set(b))
+    changed = sorted(p for p in set(a) & set(b) if a[p] != b[p])
+    extra = sorted(set(b) - set(a))
+    print(f'{len(a)} documents in A, {len(b)} in B: {len(missing)} missing, '
+          f'{len(changed)} different, {len(extra)} extra.')
+    for p in (missing + changed)[:10]:
+        print('  ', p)
+    if missing or changed:
+        sys.exit(1)
+    print('Identical: every document came back with the same data.')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--project', default=DEFAULT_PROJECT)
+    p.add_argument('--emulator', metavar='HOST:PORT',
+                   help='use the local Firestore emulator (demo- project)')
     sub = p.add_subparsers(dest='cmd', required=True)
     b = sub.add_parser('backup')
     b.add_argument('--out', default='backups')
@@ -206,8 +248,12 @@ def main():
     r.add_argument('file')
     r.add_argument('--yes', action='store_true', help='actually write')
     r.add_argument('--only', nargs='+', help='top-level collections only')
+    c = sub.add_parser('compare')
+    c.add_argument('a')
+    c.add_argument('b')
     args = p.parse_args()
-    {'backup': backup, 'verify': verify, 'restore': restore}[args.cmd](args)
+    {'backup': backup, 'verify': verify, 'restore': restore,
+     'compare': compare}[args.cmd](args)
 
 
 if __name__ == '__main__':

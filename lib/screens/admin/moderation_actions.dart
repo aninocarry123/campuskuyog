@@ -204,7 +204,11 @@ Future<void> suspendFlow(
   }, 'Account suspended.');
 }
 
-Future<void> reactivateFlow(BuildContext context, AdminData data, String uid) async {
+Future<void> reactivateFlow(
+  BuildContext context,
+  AdminData data,
+  String uid,
+) async {
   final s = data.students[uid];
   if (s == null) return;
   final ok = await confirmDialog(
@@ -229,12 +233,11 @@ Future<void> reactivateFlow(BuildContext context, AdminData data, String uid) as
 
 // ------------------------------------------------------------------ reports
 
-Future<void> markUnderReviewFlow(BuildContext context, ReportModel r) =>
-    _run(
-      context,
-      () => SocialService.instance.markReportUnderReview(r.id, adminId: _admin),
-      'Marked as under review.',
-    );
+Future<void> markUnderReviewFlow(BuildContext context, ReportModel r) => _run(
+  context,
+  () => SocialService.instance.markReportUnderReview(r.id, adminId: _admin),
+  'Marked as under review.',
+);
 
 Future<void> dismissReportFlow(BuildContext context, ReportModel r) async {
   final reason = await promptText(
@@ -355,10 +358,18 @@ class PendingErrandCard extends StatelessWidget {
           KeyValueRow('Requester', requester?.fullName ?? 'Unknown'),
           KeyValueRow('Student ID', requester?.studentId ?? '—'),
           KeyValueRow('Errand ID', e.number),
+          if (e.editedAt != null)
+            KeyValueRow(
+              'Edited by requester',
+              '${fmtDateTime(e.editedAt!)} (${e.editCount}×)',
+              valueColor: AppColors.accentDark,
+            ),
           KeyValueRow('Category', categoryLong(e.category)),
           KeyValueRow(
             'Item',
-            e.details.isEmpty || e.details == e.title ? e.displayTitle : e.details,
+            e.details.isEmpty || e.details == e.title
+                ? e.displayTitle
+                : e.details,
           ),
           KeyValueRow('Pick-up', e.pickup.isEmpty ? '—' : e.pickup),
           KeyValueRow('Drop-off', e.dropoff.isEmpty ? '—' : e.dropoff),

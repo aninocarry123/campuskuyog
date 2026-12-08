@@ -146,9 +146,44 @@ service cloud.firestore {
       allow create: if signedIn() && request.auth.uid == uid
         && request.resource.data.points == 500
         && request.resource.data.serviceHours == 0
+        && request.resource.data.get('earnedPoints', 0) == 0
         && request.resource.data.validationStatus in ['unsubmitted', 'pending']
         && request.resource.data.get('suspended', false) == false;
-      allow update: if isAdmin() || (signedIn() && request.auth.uid == uid
+      // A runner adds one paid errand's points to their earned balance:
+      // once (the errand is marked credited in the same write) and exactly
+      // the points of its payment record.
+      function credited() {
+        let d = request.resource.data;
+        let eid = d.lastCreditedErrand;
+        let before = errandDoc(eid);
+        return changed().hasOnly(['earnedPoints', 'lastCreditedErrand'])
+          && eid is string
+          && before.runnerId == uid
+          && before.status == 'paid'
+          && before.get('pointsCredited', false) == false
+          && getAfter(/databases/$(database)/documents/errands/$(eid)).data.get('pointsCredited', false) == true
+          && d.earnedPoints == resource.data.get('earnedPoints', 0)
+               + get(/databases/$(database)/documents/transactions/$(eid)).data.pointsToRunner;
+      }
+      // A runner converts earned points into community service hours: the
+      // balance drops by exactly the points of a new pending conversion
+      // created in the same write, and never below zero.
+      function converted() {
+        let d = request.resource.data;
+        let cid = d.lastConversionId;
+        let c = getAfter(/databases/$(database)/documents/hoursConversions/$(cid)).data;
+        return changed().hasOnly(['earnedPoints', 'lastConversionId'])
+          && cid is string
+          && !exists(/databases/$(database)/documents/hoursConversions/$(cid))
+          && c.uid == uid
+          && c.status == 'pending'
+          && d.earnedPoints is int
+          && d.earnedPoints >= 0
+          && d.earnedPoints == resource.data.get('earnedPoints', 0) - c.points;
+      }
+      allow update: if isAdmin()
+        || (signedIn() && request.auth.uid == uid && (credited() || converted()))
+        || (signedIn() && request.auth.uid == uid
         && changed().hasOnly(['points', 'fullName', 'email', 'program', 'yearLevel',
                               'phone', 'shareDetails', 'deletionRequested',
                               'permissionRequested', 'available', 'breakUntil',
@@ -287,7 +322,9 @@ service cloud.firestore {
             && !changed().hasAny(escalationFields())
             && !changed().hasAny(resolutionFields())
             // expense settlements only through settledExpense()
-            && !changed().hasAny(settlementFields())));
+            && !changed().hasAny(settlementFields())
+            // hours submissions and decisions only through their own rules
+            && !changed().hasAny(hoursFields())));
       }
 
       // Helpers for leaving an accepted errand.
@@ -358,6 +395,71 @@ service cloud.firestore {
         return ['settlementStatus', 'settlementRequestedAt', 'settledBy', 'settledAt',
                 'settlementNote', 'settlementLogId'];
       }
+      function hoursFields() {
+        return ['hoursSubmissionId', 'hoursSubmittedAt', 'hoursReviewedBy',
+                'hoursReviewedAt', 'hoursRemarks', 'hoursLogId',
+                'hoursSettledBy', 'hoursSettledAt', 'hoursSettlementRemark',
+                'hoursSettleLogId', 'pointsCredited', 'pointsCreditedAt'];
+      }
+      // USG/OSA confirms that the school finished processing approved
+      // hours ("settled"). Only approved hours, only once, by an admin,
+      // with an audit entry in the same write. Nothing else changes: the
+      // status stays "approved" and no hours or points move. (The
+      // settlement* fields above belong to cancelled-errand expenses.)
+      function settledHours() {
+        return resource.data.status == 'approved'
+          && request.resource.data.status == 'approved'
+          && resource.data.get('hoursSettledAt', null) == null
+          && isAdmin()
+          && hoursSettlement();
+      }
+      function hoursSettlement() {
+        let d = request.resource.data;
+        let log = getAfter(/databases/$(database)/documents/adminLogs/$(d.hoursSettleLogId)).data;
+        return changed().hasOnly(['hoursSettledBy', 'hoursSettledAt',
+                                  'hoursSettlementRemark', 'hoursSettleLogId'])
+          && d.hoursSettledBy == request.auth.uid
+          && nowish(d.hoursSettledAt)
+          && d.hoursSettlementRemark is string && d.hoursSettlementRemark.size() <= 400
+          && log.adminId == request.auth.uid
+          && log.targetId == id
+          && log.action == 'settle_hours';
+      }
+      // USG/OSA decides submitted community service hours, once, with an
+      // audit entry in the same write. Approving adds exactly the hours of
+      // the payment record to the runner's official total; rejecting (a
+      // reason is required) returns exactly the points paid to the
+      // requester. Each errand is its own transaction, so the before/after
+      // check covers one errand at a time.
+      function decidedHours() {
+        // Cheap checks first, so other updates never pay for the lookups.
+        return resource.data.status == 'hours_pending'
+          && request.resource.data.status in ['approved', 'rejected']
+          && isAdmin()
+          && hoursDecision();
+      }
+      function hoursDecision() {
+        let d = request.resource.data;
+        let t = get(/databases/$(database)/documents/transactions/$(id)).data;
+        let log = getAfter(/databases/$(database)/documents/adminLogs/$(d.hoursLogId)).data;
+        let runnerPath = /databases/$(database)/documents/students/$(resource.data.runnerId);
+        let requesterPath = /databases/$(database)/documents/students/$(resource.data.requesterId);
+        return changed().hasOnly(['status', 'hoursReviewedBy', 'hoursReviewedAt',
+                                'hoursRemarks', 'hoursLogId'])
+          && d.hoursReviewedBy == request.auth.uid
+          && nowish(d.hoursReviewedAt)
+          && d.hoursRemarks is string && d.hoursRemarks.size() <= 400
+          && log.adminId == request.auth.uid
+          && log.targetId == id
+          && (d.status == 'approved'
+              ? (log.action == 'approve_hours'
+                 && getAfter(runnerPath).data.serviceHours
+                      == get(runnerPath).data.serviceHours + t.hoursEarned)
+              : (log.action == 'reject_hours'
+                 && validReason(d.hoursRemarks)
+                 && getAfter(requesterPath).data.points
+                      == get(requesterPath).data.points + t.pointsToRunner));
+      }
       // An admin records how money spent on a cancelled errand is settled
       // (who pays whom). Only the settlement fields change, once, with a
       // note and an audit entry in the same write.
@@ -410,15 +512,24 @@ service cloud.firestore {
                                     .concat(resolutionFields()))));
       }
 
+      // Requester edits (ownEdit, below) are checked first; its first test
+      // is cheap, so other updates fall through to the main list quickly.
+      allow update: if ownEdit();
       allow update: if adminUpdate()
+        // USG/OSA approves or rejects submitted community service hours
+        || decidedHours()
+        // USG/OSA marks approved hours as officially settled
+        || settledHours()
         // runner accepts an open errand (first one wins; runnerId must be
         // null) before its deadline: an expired errand cannot be accepted,
         // even from a screen left open
-        || (verified()
+        // (cheap status checks first, so other updates skip this branch
+        // before the profile lookups in verified())
+        || (request.resource.data.status == 'accepted'
             && resource.data.status == 'posted' && resource.data.runnerId == null
+            && verified()
             && !pastDeadline(resource.data)
             && resource.data.requesterId != request.auth.uid
-            && request.resource.data.status == 'accepted'
             && request.resource.data.runnerId == request.auth.uid
             && changed().hasOnly(['status', 'runnerId', 'acceptedAt'])
             // one errand at a time, checked here and not only in the app:
@@ -487,12 +598,21 @@ service cloud.firestore {
             && request.resource.data.status ==
                  (getAfter(/databases/$(database)/documents/transactions/$(id)).data.pointsToRunner > 0
                     ? 'paid' : 'fulfilled'))
-        // runner submits service hours
+        // runner submits service hours (once: only from "paid"). Errands
+        // sent together share a submission id; older app versions send the
+        // status alone. Errands already in the earned balance are converted
+        // from there instead.
         || (signedIn()
             && resource.data.runnerId == request.auth.uid
             && resource.data.status == 'paid'
+            && resource.data.get('pointsCredited', false) == false
             && request.resource.data.status == 'hours_pending'
-            && changed().hasOnly(['status']))
+            && changed().hasOnly(['status', 'hoursSubmissionId', 'hoursSubmittedAt'])
+            && (!('hoursSubmissionId' in changed())
+                || (request.resource.data.hoursSubmissionId is string
+                    && request.resource.data.hoursSubmissionId.size() > 0
+                    && request.resource.data.hoursSubmissionId.size() <= 40
+                    && nowish(request.resource.data.hoursSubmittedAt))))
         // requester marks their open errand expired once its deadline passed
         // (the scheduled Netlify job does the same for everyone)
         || (signedIn()
@@ -505,8 +625,9 @@ service cloud.firestore {
         // requester renews an expired errand: same errand, fresh deadline
         // from one of the offered time limits, at most 3 times, never after
         // it was reposted
-        || (verified()
+        || (request.resource.data.status == 'posted'
             && resource.data.requesterId == request.auth.uid
+            && verified()
             && resource.data.get('archived', false) == false
             && resource.data.get('repostedAs', null) == null
             && (resource.data.status == 'expired'
@@ -621,6 +742,19 @@ service cloud.firestore {
             && escalatedNow('no_response'))
         // an admin settles a case sent to USG/OSA
         || resolvedCancel()
+        // runner adds the points of a paid errand to their earned balance
+        // (once; the balance rises by exactly the payment record's points,
+        // checked on the student document in the same write)
+        // (kept after the older paths so they stay within the rules'
+        // expression budget)
+        || (resource.data.status == 'paid'
+            && signedIn()
+            && resource.data.runnerId == request.auth.uid
+            && resource.data.get('pointsCredited', false) == false
+            && changed().hasOnly(['pointsCredited', 'pointsCreditedAt'])
+            && request.resource.data.pointsCredited == true
+            && nowish(request.resource.data.pointsCreditedAt)
+            && getAfter(/databases/$(database)/documents/students/$(request.auth.uid)).data.get('lastCreditedErrand', '') == id)
         // a participant removes a finished errand from their own lists, or
         // restores it: only their own uid is added or removed
         || (party()
@@ -641,6 +775,46 @@ service cloud.firestore {
             && request.resource.data.status == 'disputed'
             && changed().hasOnly(['status', 'disputeReason']));
 
+      // requester edits their own errand before any runner takes it
+      // (waiting for approval, or approved and not yet expired). The edit
+      // always sends it back to USG/OSA review, so changed details are
+      // never shown to runners unchecked. Same limits as when posting; the
+      // category, requester and runner cannot change; at most 5 edits.
+      // The edit count is checked first: every other update leaves it
+      // alone and skips this branch at once (Firestore stops evaluating a
+      // request after 1,000 expressions).
+      function ownEdit() {
+        return request.resource.data.get('editCount', 0)
+          == resource.data.get('editCount', 0) + 1
+        && request.resource.data.editCount <= 5
+        && resource.data.requesterId == request.auth.uid
+        && verified()
+        && resource.data.get('archived', false) == false
+        && resource.data.runnerId == null
+        && (resource.data.status == 'pending'
+            || (resource.data.status == 'posted'
+                && !pastDeadline(resource.data)))
+        && request.resource.data.status == 'pending'
+        && changed().hasOnly(['title', 'details', 'pickup', 'dropoff',
+                              'instructions', 'itemCost', 'spendLimit',
+                              'serviceFee', 'receiptRequired', 'urgency',
+                              'timeLimitMinutes', 'deadlineAt', 'status',
+                              'editedAt', 'editCount'])
+        && validErrand(request.resource.data)
+        && request.resource.data.itemCost is int
+        && request.resource.data.itemCost >= 0
+        && request.resource.data.serviceFee is int
+        && request.resource.data.serviceFee >= 5
+        && request.resource.data.serviceFee <= 500
+        && request.resource.data.get('spendLimit', request.resource.data.itemCost)
+             >= request.resource.data.itemCost
+        && request.resource.data.get('receiptRequired', false) is bool
+        && nowish(request.resource.data.editedAt)
+        && request.resource.data.deadlineAt is int
+        && request.resource.data.deadlineAt > request.resource.data.editedAt
+        && request.resource.data.deadlineAt
+             <= request.resource.data.editedAt + 1440 * 60000;
+      }
       allow delete: if isAdmin();
 
       // Hand-off PIN. Readable only by the requester (and admins).
@@ -766,10 +940,76 @@ service cloud.firestore {
         && tx().itemPayMethod in ['cash', 'points']
         && tx().feePayMethod in ['cash', 'points']
         && tx().pointsToRunner == pts()
-        && tx().hoursEarned == float(pts()) / 100.0
+        // 100 points = 30 minutes. Switch-over: the old rate (100 points =
+        // 1 hour) is still accepted until the hosted web app and the phone
+        // app are updated; then remove the second line.
+        && (tx().hoursEarned == float(pts()) / 200.0
+            || tx().hoursEarned == float(pts()) / 100.0)
         && getAfter(/databases/$(database)/documents/students/$(request.auth.uid)).data.points
              == studentDoc(request.auth.uid).points - pts();
       allow update, delete: if isAdmin();
+    }
+
+    // Earned points converted into community service hours (100 points =
+    // 30 minutes). Created by the runner together with the drop of their
+    // earned balance (students rule above); decided once by USG/OSA with an
+    // audit entry: approving adds exactly its hours to the official total,
+    // rejecting (reason required) returns exactly its points to the
+    // runner's earned balance. Approved ones are later marked settled.
+    // Never edited otherwise or deleted.
+    match /hoursConversions/{cid} {
+      function decision() {
+        let d = request.resource.data;
+        let log = getAfter(/databases/$(database)/documents/adminLogs/$(d.logId)).data;
+        let sp = /databases/$(database)/documents/students/$(resource.data.uid);
+        return changed().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'remarks', 'logId'])
+          && d.reviewedBy == request.auth.uid
+          && nowish(d.reviewedAt)
+          && d.remarks is string && d.remarks.size() <= 400
+          && log.adminId == request.auth.uid
+          && log.targetId == cid
+          && (d.status == 'approved'
+              ? (log.action == 'approve_conversion'
+                 && getAfter(sp).data.serviceHours
+                      == get(sp).data.serviceHours + resource.data.hours)
+              : (log.action == 'reject_conversion'
+                 && d.remarks.size() > 0
+                 && getAfter(sp).data.get('earnedPoints', 0)
+                      == get(sp).data.get('earnedPoints', 0) + resource.data.points));
+      }
+      function settlement() {
+        let d = request.resource.data;
+        let log = getAfter(/databases/$(database)/documents/adminLogs/$(d.settleLogId)).data;
+        return changed().hasOnly(['settledBy', 'settledAt', 'settlementRemark', 'settleLogId'])
+          && d.settledBy == request.auth.uid
+          && nowish(d.settledAt)
+          && d.settlementRemark is string && d.settlementRemark.size() <= 400
+          && log.adminId == request.auth.uid
+          && log.targetId == cid
+          && log.action == 'settle_conversion';
+      }
+      allow read: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['id', 'uid', 'points', 'hours', 'status', 'createdAt'])
+        && request.resource.data.id == cid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.points is int
+        && request.resource.data.points > 0
+        && request.resource.data.hours == float(request.resource.data.points) / 200.0
+        && nowish(request.resource.data.createdAt)
+        && getAfter(/databases/$(database)/documents/students/$(request.auth.uid)).data.lastConversionId == cid;
+      allow update: if (resource.data.status == 'pending'
+          && request.resource.data.status in ['approved', 'rejected']
+          && isAdmin()
+          && decision())
+        || (resource.data.status == 'approved'
+          && request.resource.data.status == 'approved'
+          && resource.data.get('settledAt', null) == null
+          && isAdmin()
+          && settlement());
+      allow delete: if false;
     }
 
     // Errand numbers E1001, E1002, ... (can only count up by one).
@@ -798,6 +1038,9 @@ service cloud.firestore {
         && request.resource.data.body is string
         && request.resource.data.body.size() <= 500
         && (isAdmin()
+            // a receipt for the student's own action (points converted)
+            || (request.resource.data.toUid == request.auth.uid
+                && request.resource.data.type == 'hours')
             || (request.resource.data.errandId is string
                 && party(request.auth.uid)
                 && party(request.resource.data.toUid)

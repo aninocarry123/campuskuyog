@@ -13,6 +13,11 @@ class StudentModel {
   final int points;
   final double serviceHours;
 
+  /// Points earned as a runner (paid in points by requesters) that can be
+  /// converted into community service hours. Separate from [points], the
+  /// balance the student spends as a requester.
+  final int earnedPoints;
+
   /// unsubmitted | pending | approved (verified) | rejected
   final String validationStatus;
   final String verificationNote;
@@ -35,6 +40,7 @@ class StudentModel {
     this.phone = '',
     this.points = 500,
     this.serviceHours = 0,
+    this.earnedPoints = 0,
     this.validationStatus = 'approved',
     this.verificationNote = '',
     this.shareDetails = false,
@@ -98,6 +104,7 @@ class StudentModel {
     phone: map['phone'] ?? '',
     points: (map['points'] ?? 0).toInt(),
     serviceHours: (map['serviceHours'] ?? 0).toDouble(),
+    earnedPoints: (map['earnedPoints'] ?? 0).toInt(),
     validationStatus: map['validationStatus'] ?? 'approved',
     verificationNote: map['verificationNote'] ?? '',
     shareDetails: map['shareDetails'] ?? false,

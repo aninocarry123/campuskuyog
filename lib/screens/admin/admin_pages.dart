@@ -108,9 +108,13 @@ class AdminDashboardPage extends StatelessWidget {
         .where((x) => x.status == AppConstants.statusCancelled)
         .length;
     final suspended = students.where((s) => s.suspended).length;
-    final hoursPending = e
-        .where((x) => x.status == AppConstants.statusHoursPending)
-        .length;
+    final hoursPending = {
+      for (final x in e)
+        if (x.status == AppConstants.statusHoursPending)
+          x.hoursSubmissionId ?? x.id,
+      for (final c in data.conversions)
+        if (c.state == 'pending') c.id,
+    }.length;
     final disputes = e
         .where((x) => x.status == AppConstants.statusDisputed)
         .toList();
@@ -237,7 +241,7 @@ class AdminDashboardPage extends StatelessWidget {
                   ),
                   _QueueRow(
                     Icons.workspace_premium_outlined,
-                    'Recognition hours to validate',
+                    'Community service hours to validate',
                     hoursPending,
                     () => onNavigate(7),
                   ),
@@ -1346,9 +1350,7 @@ class ReportsPage extends StatelessWidget {
     }) => OutlinedButton.icon(
       style: OutlinedButton.styleFrom(
         foregroundColor: danger ? AppColors.danger : AppColors.primary,
-        side: BorderSide(
-          color: danger ? AppColors.danger : AppColors.border,
-        ),
+        side: BorderSide(color: danger ? AppColors.danger : AppColors.border),
       ),
       onPressed: () {
         Navigator.pop(c);
@@ -1442,7 +1444,9 @@ class ReportsPage extends StatelessWidget {
                     if (canSuspend(requester))
                       action(
                         c,
-                        e != null ? 'Suspend requester' : 'Suspend reported user',
+                        e != null
+                            ? 'Suspend requester'
+                            : 'Suspend reported user',
                         Icons.block_rounded,
                         () => suspendFlow(
                           context,
@@ -1467,7 +1471,8 @@ class ReportsPage extends StatelessWidget {
                         ),
                         danger: true,
                       ),
-                    if (e != null && e.status == AppConstants.statusDisputed) ...[
+                    if (e != null &&
+                        e.status == AppConstants.statusDisputed) ...[
                       action(
                         c,
                         'Cancel errand',
@@ -1857,7 +1862,7 @@ class SystemSettingsPage extends StatelessWidget {
       context,
       () => AdminService.instance.bootstrap(secret),
       'You are now the Super Admin. Open Admin Management to invite '
-          'administrators.',
+      'administrators.',
     );
   }
 
@@ -1996,7 +2001,10 @@ class SystemSettingsPage extends StatelessWidget {
             KeyValueRow('New errands', 'Need admin approval'),
             KeyValueRow('Hand-off code validity', '10 minutes, single use'),
             KeyValueRow('Minimum / maximum reward', '₱5 / ₱500'),
-            KeyValueRow('Points per recognition hour', '100'),
+            KeyValueRow(
+              'Points per community service hour',
+              '200 (100 = 30 min)',
+            ),
             KeyValueRow('Starting points', '500'),
             KeyValueRow('Only verified students may', 'post & accept'),
           ],
@@ -2098,7 +2106,10 @@ class _RosterCardState extends State<_RosterCard> {
               Text(
                 '$count Student IDs on file. When required, only these IDs can '
                 'register; others are told to contact USG/OSA.',
-                style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+                style: const TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 13,
+                ),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,

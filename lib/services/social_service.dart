@@ -47,8 +47,9 @@ class SocialService {
     required String title,
     required String body,
     String? errandId,
+    bool allowSelf = false, // a receipt for the student's own action
   }) async {
-    if (toUid.isEmpty || toUid == fromUid) return;
+    if (toUid.isEmpty || (toUid == fromUid && !allowSelf)) return;
     try {
       final ref = _notifs.doc();
       await ref.set(
