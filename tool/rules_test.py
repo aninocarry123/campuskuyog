@@ -99,10 +99,12 @@ BASE_MOCKS = [
 
 
 def case(name, expect, method, path, uid, *, resource=None, new=None,
-         mocks=(), time=NOW):
+         mocks=(), time=NOW, email=None):
     req = {'path': doc(path), 'method': method, 'time': time}
     if uid:
         req['auth'] = {'uid': uid}
+        if email:
+            req['auth']['token'] = {'email': email}
     if new is not None:
         req['resource'] = {'data': new}
     # A test's own mock replaces the default for the same lookup.
@@ -223,6 +225,20 @@ def activity(uid='req', type_='sign_in', **changes):
          'platform': 'android', 'at': NOW_MS}
     a.update(changes)
     return a
+
+
+def ehash(email):
+    import hashlib
+    return hashlib.sha256(email.strip().lower().encode()).hexdigest()
+
+
+def failed(email='stud@gmail.com', **changes):
+    """What FirestoreService.recordFailedSignIn writes."""
+    f = {'type': 'sign_in_failed', 'emailHash': ehash(email),
+         'emailHint': 'st***@gmail.com', 'reason': 'wrong_password',
+         'role': 'student', 'platform': 'web', 'at': NOW_MS}
+    f.update(changes)
+    return f
 
 
 # A new errand stamps the poster's profile with the request time.
@@ -1868,6 +1884,46 @@ CASES = [
          new={'requireRoster': False}),
 
     # --- account activity
+    # --- failed sign-ins (written while signed out)
+    case('failed sign-in: recorded while signed out', ALLOW, 'create',
+         'failedSignIns/f1', None, new=failed()),
+    case('failed sign-in: admin login failure recorded', ALLOW, 'create',
+         'failedSignIns/f1', None, new=failed(role='admin', reason='too_many')),
+    case('failed sign-in: no plain email field', DENY, 'create',
+         'failedSignIns/f1', None, new=failed(email_plain='stud@gmail.com')),
+    case('failed sign-in: no password field', DENY, 'create',
+         'failedSignIns/f1', None, new=failed(password='secret1')),
+    case('failed sign-in: hash must be a SHA-256 fingerprint', DENY,
+         'create', 'failedSignIns/f1', None,
+         new=failed(emailHash='stud@gmail.com')),
+    case('failed sign-in: unknown reason refused', DENY, 'create',
+         'failedSignIns/f1', None, new=failed(reason='hacked')),
+    case('failed sign-in: unknown role refused', DENY, 'create',
+         'failedSignIns/f1', None, new=failed(role='super_admin')),
+    case('failed sign-in: missing field refused', DENY, 'create',
+         'failedSignIns/f1', None,
+         new={k: v for k, v in failed().items() if k != 'reason'}),
+    case('failed sign-in: back-dated time refused', DENY, 'create',
+         'failedSignIns/f1', None, new=failed(at=NOW_MS - 86400000)),
+    case('failed sign-in: oversized hint refused', DENY, 'create',
+         'failedSignIns/f1', None, new=failed(emailHint='x' * 61)),
+    case('failed sign-in: owner reads attempts on their email', ALLOW,
+         'get', 'failedSignIns/f1', 'req', resource=failed(),
+         email='stud@gmail.com'),
+    case('failed sign-in: email case does not matter', ALLOW, 'get',
+         'failedSignIns/f1', 'req', resource=failed(), email='Stud@Gmail.com'),
+    case('failed sign-in: others cannot read it', DENY, 'get',
+         'failedSignIns/f1', 'run', resource=failed(),
+         email='other@gmail.com'),
+    case('failed sign-in: signed-out users cannot read it', DENY, 'get',
+         'failedSignIns/f1', None, resource=failed()),
+    case('failed sign-in: admin reads all', ALLOW, 'get',
+         'failedSignIns/f1', 'admin1', resource=failed()),
+    case('failed sign-in: cannot be edited', DENY, 'update',
+         'failedSignIns/f1', 'req', resource=failed(),
+         new=failed(reason='too_many'), email='stud@gmail.com'),
+    case('failed sign-in: cannot be deleted, even by an admin', DENY,
+         'delete', 'failedSignIns/f1', 'admin1', resource=failed()),
     case('activity: record own sign-in', ALLOW, 'create', 'activity/a1',
          'req', new=activity()),
     case('activity: cannot record for someone else', DENY, 'create',

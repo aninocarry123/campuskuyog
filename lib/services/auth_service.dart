@@ -5,7 +5,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/student_model.dart';
 import '../utils/app_constants.dart';
-import 'admin_service.dart';
 import 'firestore_service.dart';
 import 'push_service.dart';
 
@@ -145,8 +144,8 @@ class AuthService {
   }
 
   /// Firebase sign-in. A wrong password, disabled account or too many tries
-  /// is reported to the server in the background (without the password) so
-  /// the owner and USG/OSA can spot password guessing.
+  /// is recorded in the background (without the password or the email
+  /// itself) so the owner and USG/OSA can spot password guessing.
   Future<UserCredential> _signIn(
     String email,
     String password, {
@@ -161,7 +160,7 @@ class AuthService {
       final reason = failedSignInReason(e.code);
       if (reason != null && email.contains('@')) {
         unawaited(
-          AdminService.instance.reportFailedSignIn(
+          FirestoreService.instance.recordFailedSignIn(
             email: email,
             reason: reason,
             role: role,
@@ -212,9 +211,7 @@ class AuthService {
         '${doc.data()?['email'] ?? ''}'.toLowerCase() !=
             loginEmail.toLowerCase()) {
       try {
-        await _db.collection('students').doc(uid).update({
-          'email': loginEmail,
-        });
+        await _db.collection('students').doc(uid).update({'email': loginEmail});
       } catch (_) {}
     }
     await FirestoreService.instance.recordActivity(uid, 'sign_in');

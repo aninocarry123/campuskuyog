@@ -61,11 +61,23 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
     return 'Admin ${(uid ?? '').length > 6 ? uid!.substring(0, 6) : uid}';
   }
 
-  /// The account an activity entry is about. A failed sign-in for an email
-  /// with no account shows the masked email the server kept.
-  String _account(Map<String, dynamic> a) => a['uid'] == null
-      ? 'No account (${a['emailHint'] ?? 'unknown email'})'
-      : _who('${a['uid']}');
+  /// Email fingerprint -> student, to name the account a failed sign-in
+  /// was aimed at (the record never holds the email itself).
+  late final Map<String, String> _byEmailHash = {
+    for (final st in widget.data.students.values)
+      if (st.email.isNotEmpty) FirestoreService.emailHash(st.email): st.uid,
+  };
+
+  /// The account an activity entry is about. A failed sign-in names the
+  /// student whose email it matches; otherwise the masked email is shown
+  /// (an admin account, or an email with no account).
+  String _account(Map<String, dynamic> a) {
+    if (a['uid'] != null) return _who('${a['uid']}');
+    final uid = _byEmailHash['${a['emailHash']}'];
+    if (uid != null) return _who(uid);
+    return '${a['role'] == 'admin' ? 'Admin login' : 'No student account'} '
+        '(${a['emailHint'] ?? 'unknown email'})';
+  }
 
   static int _at(Map<String, dynamic> a) => ((a['at'] ?? 0) as num).toInt();
 
@@ -104,13 +116,17 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
     final platforms = <String, Set<String>>{};
     final failed = <String, int>{};
     final failedFrom = <String, Set<String>>{};
+    final failedTimes = <(int, String)>[];
     final out = <(String, String)>[];
     for (final a in recent) {
       final uid = '${a['uid']}';
       if (a['type'] == 'sign_in_failed') {
         final who = _account(a);
         failed[who] = (failed[who] ?? 0) + 1;
-        failedFrom.putIfAbsent('${a['source']}', () => {}).add(who);
+        if (a['source'] != null) {
+          failedFrom.putIfAbsent('${a['source']}', () => {}).add(who);
+        }
+        failedTimes.add((_at(a), who));
         continue;
       }
       if (a['type'] == 'sign_in') {
@@ -140,6 +156,22 @@ class _ActivityLogPageState extends State<ActivityLogPage> {
         ));
       }
     });
+    // Many different accounts failing within 10 minutes: one person
+    // trying a list of emails.
+    failedTimes.sort((x, y) => x.$1.compareTo(y.$1));
+    for (var i = 0; i < failedTimes.length; i++) {
+      final burst = {
+        for (final f in failedTimes.skip(i))
+          if (f.$1 - failedTimes[i].$1 <= 10 * 60000) f.$2,
+      };
+      if (burst.length >= 3) {
+        out.add((
+          'Failed sign-ins on ${burst.length} accounts within 10 minutes',
+          burst.take(3).join(', ') + (burst.length > 3 ? ', …' : ''),
+        ));
+        break;
+      }
+    }
     platforms.forEach((uid, p) {
       if (p.length >= 3) {
         out.add(('Signed in from ${p.length} device types', _who(uid)));

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:firebase_auth/firebase_auth.dart';
@@ -1700,25 +1702,137 @@ class FirestoreService {
     } catch (_) {}
   }
 
-  /// The user's own recent account activity (newest first).
-  Stream<List<Map<String, dynamic>>> watchMyActivity(String uid) => _db
-      .collection('activity')
-      .where('uid', isEqualTo: uid)
-      .snapshots()
-      .map(
-        (s) => s.docs.map((d) => d.data()).toList()
-          ..sort(
-            (a, b) => ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num),
-          ),
-      );
+  // ---------- Failed sign-ins ----------
+  //
+  // Written straight to Firestore by the login screen (the user is not
+  // signed in). The email itself is never stored: only its SHA-256
+  // fingerprint, so the account owner (whose email the rules hash from the
+  // login token) and USG/OSA can match it, plus a masked hint such as
+  // "st***@gmail.com". Never the password. Records cannot be changed or
+  // deleted (firestore.rules, failedSignIns).
 
-  /// Admin: everyone's account activity (newest first, most recent 500).
-  Stream<List<Map<String, dynamic>>> watchAllActivity() => _db
-      .collection('activity')
-      .orderBy('at', descending: true)
-      .limit(500)
-      .snapshots()
-      .map((s) => s.docs.map((d) => d.data()).toList());
+  /// Lower-case hex SHA-256 of the trimmed, lower-case email.
+  static String emailHash(String email) =>
+      sha256.convert(utf8.encode(email.trim().toLowerCase())).toString();
+
+  /// "student@gmail.com" -> "st***@gmail.com".
+  static String maskEmail(String email) {
+    final e = email.trim().toLowerCase();
+    final at = e.indexOf('@');
+    if (at < 0) return '***';
+    final user = e.substring(0, at);
+    return '${user.length > 2 ? user.substring(0, 2) : user}***${e.substring(at)}';
+  }
+
+  static const failedReasons = {'wrong_password', 'disabled', 'too_many'};
+
+  /// Best effort: never slows down or blocks the login screen.
+  Future<void> recordFailedSignIn({
+    required String email,
+    required String reason,
+    required String role,
+    required String platform,
+  }) async {
+    try {
+      await _db.collection('failedSignIns').add({
+        'type': 'sign_in_failed',
+        'emailHash': emailHash(email),
+        'emailHint': maskEmail(email),
+        'reason': failedReasons.contains(reason) ? reason : 'wrong_password',
+        'role': role == 'admin' ? 'admin' : 'student',
+        'platform': platform.length > 20 ? platform.substring(0, 20) : platform,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
+  }
+
+  static List<Map<String, dynamic>> _newestFirst(
+    Iterable<Map<String, dynamic>> l,
+  ) => l.toList()
+    ..sort((a, b) => ((b['at'] ?? 0) as num).compareTo((a['at'] ?? 0) as num));
+
+  /// Two live lists as one, re-emitted whenever either changes.
+  static Stream<List<Map<String, dynamic>>> _merge(
+    Stream<List<Map<String, dynamic>>> a,
+    Stream<List<Map<String, dynamic>>> b,
+  ) {
+    late StreamController<List<Map<String, dynamic>>> c;
+    List<Map<String, dynamic>>? la, lb;
+    final subs = <StreamSubscription>[];
+    void emit() {
+      if (la != null && lb != null) c.add(_newestFirst([...la!, ...lb!]));
+    }
+
+    c = StreamController(
+      onListen: () {
+        subs.add(
+          a.listen((v) {
+            la = v;
+            emit();
+          }, onError: c.addError),
+        );
+        // A refused read of the failed sign-ins never hides the rest.
+        subs.add(
+          b.listen(
+            (v) {
+              lb = v;
+              emit();
+            },
+            onError: (Object _) {
+              lb = const [];
+              emit();
+            },
+          ),
+        );
+      },
+      onCancel: () async {
+        for (final s in subs) {
+          await s.cancel();
+        }
+      },
+    );
+    return c.stream;
+  }
+
+  /// The user's own recent account activity (newest first), including
+  /// failed sign-ins on their email.
+  Stream<List<Map<String, dynamic>>> watchMyActivity(String uid) {
+    final mine = _db
+        .collection('activity')
+        .where('uid', isEqualTo: uid)
+        .snapshots()
+        .map((s) => s.docs.map((d) => d.data()).toList());
+    String email = '';
+    try {
+      email = FirebaseAuth.instance.currentUser?.email ?? '';
+    } catch (_) {} // Auth not set up (tests): own activity only.
+    if (email.isEmpty) return mine.map(_newestFirst);
+    return _merge(
+      mine,
+      _db
+          .collection('failedSignIns')
+          .where('emailHash', isEqualTo: emailHash(email))
+          .snapshots()
+          .map((s) => s.docs.map((d) => d.data()).toList()),
+    );
+  }
+
+  /// Admin: everyone's account activity and failed sign-ins (newest
+  /// first, most recent 500 of each).
+  Stream<List<Map<String, dynamic>>> watchAllActivity() => _merge(
+    _db
+        .collection('activity')
+        .orderBy('at', descending: true)
+        .limit(500)
+        .snapshots()
+        .map((s) => s.docs.map((d) => d.data()).toList()),
+    _db
+        .collection('failedSignIns')
+        .orderBy('at', descending: true)
+        .limit(500)
+        .snapshots()
+        .map((s) => s.docs.map((d) => d.data()).toList()),
+  );
 
   // ---------- Student ID roster ----------
 

@@ -1185,6 +1185,35 @@ service cloud.firestore {
     // Account activity (sign-ins, password changes, sign-outs). Each user
     // records their own; immutable; visible to that user and to admins so
     // unfamiliar sign-ins can be spotted.
+    // Failed logins, written by the login screen (not signed in) so the
+    // account owner and USG/OSA can spot password guessing (security items
+    // 11-12). Holds the SHA-256 fingerprint of the email, never the email or
+    // the password. The owner can read the ones matching the email in their
+    // login token; admins read all. Exact shape only; never changed or
+    // deleted.
+    match /failedSignIns/{fid} {
+      allow create: if request.resource.data.keys().hasOnly(
+            ['type', 'emailHash', 'emailHint', 'reason', 'role', 'platform', 'at'])
+        && request.resource.data.keys().hasAll(
+            ['type', 'emailHash', 'emailHint', 'reason', 'role', 'platform', 'at'])
+        && request.resource.data.type == 'sign_in_failed'
+        && request.resource.data.emailHash is string
+        && request.resource.data.emailHash.matches('^[0-9a-f]{64}$')
+        && request.resource.data.emailHint is string
+        && request.resource.data.emailHint.size() <= 60
+        && request.resource.data.reason in ['wrong_password', 'disabled', 'too_many']
+        && request.resource.data.role in ['student', 'admin']
+        && request.resource.data.platform is string
+        && request.resource.data.platform.size() <= 20
+        && nowish(request.resource.data.at);
+      allow read: if isAdmin()
+        || (signedIn()
+            && request.auth.token.email is string
+            && resource.data.emailHash
+                 == hashing.sha256(request.auth.token.email.lower()).toHexString().lower());
+      allow update, delete: if false;
+    }
+
     match /activity/{aid} {
       allow read: if signedIn()
         && (resource.data.uid == request.auth.uid || isAdmin());
