@@ -121,8 +121,7 @@ void main() {
     await type('Item details, quantities, name to claim under…', '1 meal');
     await type('Main Canteen, Stall 4', 'Main Canteen');
     await type('Library, 2nd Floor', 'Library');
-    await type('95', '95');
-    await type('120', '120');
+    await type('100', '95');
     final title = find.byType(TextFormField).first;
     await t.enterText(title, 'Adobo rice');
     await t.pump();
@@ -146,6 +145,9 @@ void main() {
     expect(docs.single.data()['serviceFee'], isA<int>());
     expect(saved.status, AppConstants.statusPendingReview);
     expect(saved.title, 'Adobo rice');
+    // One "Estimated cost" box: the spending limit is the same amount.
+    expect(saved.itemCost, 95);
+    expect(docs.single.data()['spendLimit'], 95);
   });
 
   test('createErrand without a reward uses the ₱5 suggestion', () async {

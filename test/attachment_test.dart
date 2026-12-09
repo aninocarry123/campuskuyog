@@ -324,8 +324,7 @@ void main() {
       await type('Item details, quantities, name to claim under…', '2 copies');
       await type('Main Canteen, Stall 4', 'Library');
       await type('Library, 2nd Floor', 'CAS');
-      await type('95', '30');
-      await type('120', '40');
+      await type('100', '30');
       await t.ensureVisible(find.text('Review & publish'));
       await t.pumpAndSettle();
       await t.tap(find.text('Review & publish'));

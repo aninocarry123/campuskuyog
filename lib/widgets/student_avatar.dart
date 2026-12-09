@@ -24,7 +24,7 @@ Uint8List _bytes(String uid, String b64) {
 
 /// Circle showing the student's uploaded profile photo, or their initials
 /// when they have not uploaded one yet.
-class StudentAvatar extends StatelessWidget {
+class StudentAvatar extends StatefulWidget {
   final String uid;
   final String name;
   final double size;
@@ -36,9 +36,31 @@ class StudentAvatar extends StatelessWidget {
   });
 
   @override
+  State<StudentAvatar> createState() => _StudentAvatarState();
+}
+
+class _StudentAvatarState extends State<StudentAvatar> {
+  // Kept across rebuilds: avatars sit in lists that redraw often, and a new
+  // stream on every build would re-subscribe to Firestore each time.
+  late Stream<String?> _photo = FirestoreService.instance.watchAvatar(
+    widget.uid,
+  );
+
+  @override
+  void didUpdateWidget(StudentAvatar old) {
+    super.didUpdateWidget(old);
+    if (old.uid != widget.uid) {
+      _photo = FirestoreService.instance.watchAvatar(widget.uid);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) => StreamBuilder<String?>(
-    stream: FirestoreService.instance.watchAvatar(uid),
+    stream: _photo,
     builder: (context, snap) {
+      final uid = widget.uid;
+      final name = widget.name;
+      final size = widget.size;
       final b64 = snap.data;
       if (b64 == null || b64.isEmpty) return InitialsAvatar(name, size: size);
       return ClipOval(

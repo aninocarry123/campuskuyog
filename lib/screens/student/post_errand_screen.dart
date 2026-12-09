@@ -41,7 +41,6 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
   final _pickup = TextEditingController();
   final _dropoff = TextEditingController();
   final _cost = TextEditingController();
-  final _limit = TextEditingController();
   final _reward = TextEditingController(text: '${AppConstants.baseFee}');
   final _notes = TextEditingController();
   String _category = AppConstants.catFood;
@@ -71,7 +70,6 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       _dropoff.text = r.dropoff;
       _notes.text = r.instructions;
       _cost.text = r.itemCost > 0 ? '${r.itemCost}' : '';
-      _limit.text = r.spendLimit > 0 ? '${r.spendLimit}' : '';
       _reward.text = '${r.serviceFee}';
       if (AppConstants.categories.contains(r.category)) _category = r.category;
       _urgency = r.urgency;
@@ -87,7 +85,7 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
         _customDeadline = ahead;
       }
     }
-    for (final c in [_title, _pickup, _dropoff, _cost, _limit, _reward]) {
+    for (final c in [_title, _pickup, _dropoff, _cost, _reward]) {
       c.addListener(_refresh);
     }
   }
@@ -104,7 +102,6 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
       _pickup,
       _dropoff,
       _cost,
-      _limit,
       _reward,
       _notes,
     ]) {
@@ -137,7 +134,7 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
     pickup: _pickup.text.trim(),
     dropoff: _dropoff.text.trim(),
     itemCost: _purchase ? _int(_cost) : 0,
-    spendLimit: _purchase ? _int(_limit) : 0,
+    spendLimit: _purchase ? _int(_cost) : 0,
     serviceFee: _int(_reward),
     receiptRequired: _purchase && _receipt,
     urgency: _urgency,
@@ -485,42 +482,23 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
     ]),
     _section('Budget & reward', [
       if (_purchase) ...[
-        ResponsiveBuilder(
-          builder: (context, size) {
-            final a = _field(
-              'Item cost / estimated budget (₱)',
-              _cost,
-              hint: '95',
-              icon: Icons.payments_outlined,
-              type: TextInputType.number,
-              validator: (v) => _money(v),
-            );
-            final b = _field(
-              'Maximum spending limit (₱)',
-              _limit,
-              hint: '120',
-              icon: Icons.price_check_rounded,
-              type: TextInputType.number,
-              validator: (v) {
-                final m = _money(v);
-                if (m != null) return m;
-                if (int.parse(v!.trim()) < _int(_cost)) {
-                  return 'Must be at least the estimated cost';
-                }
-                if (int.parse(v.trim()) > 5000) return 'Max ₱5,000';
-                return null;
-              },
-            );
-            return size == ScreenSize.mobile
-                ? Column(children: [a, b])
-                : Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(child: a),
-                      const SizedBox(width: 14),
-                      Expanded(child: b),
-                    ],
-                  );
+        // One amount: the estimate is also the most the runner may spend.
+        // If the items cost more, the runner asks and the requester
+        // approves a higher amount on the errand page.
+        _field(
+          'Estimated cost of items (₱)',
+          _cost,
+          hint: '100',
+          icon: Icons.payments_outlined,
+          type: TextInputType.number,
+          help:
+              'The runner spends up to this amount. If it costs more, '
+              'they ask you first.',
+          validator: (v) {
+            final m = _money(v);
+            if (m != null) return m;
+            if (int.parse(v!.trim()) > 5000) return 'Max ₱5,000';
+            return null;
           },
         ),
         SwitchListTile(
@@ -643,7 +621,7 @@ class _PostErrandScreenState extends State<PostErrandScreen> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 8),
-          if (_purchase) KeyValueRow('Items (max)', '₱${e.spendLimit}'),
+          if (_purchase) KeyValueRow('Items (estimated)', '₱${e.spendLimit}'),
           KeyValueRow('Runner reward', '₱${e.serviceFee}'),
           const Divider(height: 18),
           KeyValueRow(
