@@ -77,9 +77,16 @@ for each release: you need it to read that release's crash stack traces
 (`flutter symbolize`). The Java/Kotlin code is shrunk by R8
 (`android/app/build.gradle.kts`, `android/app/proguard-rules.pro`).
 
-The release build is still signed with the debug key. Before publishing to
-the Play Store, create an upload key and set `signingConfig` in
-`android/app/build.gradle.kts`.
+Release builds are signed with the upload key: `android/app/upload-keystore.jks`
+and its passwords in `android/key.properties`. Both are git-ignored and must
+never be shared or committed. Keep a private backup of the two files: without
+them you cannot publish updates to the same app. On a computer without
+`key.properties` the build falls back to the debug key.
+
+Before publishing to the Play Store, also change the application ID
+(`com.example.my_app` in `android/app/build.gradle.kts`, which the Play Store
+refuses) and register the new ID in Firebase so `google-services.json`
+matches.
 
 ## Administrators (Super Admin and Admin)
 

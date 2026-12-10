@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
@@ -37,11 +39,30 @@ android {
         versionName = flutter.versionName
     }
 
+    // Release builds are signed with the upload key in android/key.properties
+    // (never committed; keep a private backup of it and the .jks file).
+    // Without that file, for example on another computer, the debug key is
+    // used so `flutter run --release` still works.
+    val keyProps = Properties()
+    val keyFile = rootProject.file("key.properties")
+    if (keyFile.exists()) keyFile.inputStream().use { keyProps.load(it) }
+
+    signingConfigs {
+        if (keyFile.exists()) {
+            create("release") {
+                keyAlias = keyProps.getProperty("keyAlias")
+                keyPassword = keyProps.getProperty("keyPassword")
+                storeFile = file(keyProps.getProperty("storeFile"))
+                storePassword = keyProps.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(
+                if (keyFile.exists()) "release" else "debug",
+            )
             // Shrink and obfuscate the Java/Kotlin code so the release APK
             // is smaller and harder to reverse-engineer. Dart code is
             // obfuscated separately with `flutter build --obfuscate`.
