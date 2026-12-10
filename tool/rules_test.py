@@ -99,12 +99,17 @@ BASE_MOCKS = [
 
 
 def case(name, expect, method, path, uid, *, resource=None, new=None,
-         mocks=(), time=NOW, email=None):
+         mocks=(), time=NOW, email=None, email_verified=None):
     req = {'path': doc(path), 'method': method, 'time': time}
     if uid:
         req['auth'] = {'uid': uid}
+        token = {}
         if email:
-            req['auth']['token'] = {'email': email}
+            token['email'] = email
+        if email_verified is not None:
+            token['email_verified'] = email_verified
+        if token:
+            req['auth']['token'] = token
     if new is not None:
         req['resource'] = {'data': new}
     # A test's own mock replaces the default for the same lookup.
@@ -485,6 +490,9 @@ def run_after(**changes):
 
 
 _late_fixtures()
+ID_PHOTO = {'uid': 'u9', 'studentId': '2024999999', 'fullName': 'X',
+            'program': 'BSIT', 'yearLevel': '1st Year',
+            'image': 'aGVsbG8=', 'submittedAt': NOW_MS}
 CASES = [
     # --- registration & verification
     case('register: new student (unsubmitted)', ALLOW, 'create',
@@ -499,10 +507,15 @@ CASES = [
     case('register: cannot reserve ID for someone else', DENY, 'create',
          'studentIds/2024999999', 'u9', new={'uid': 'other'}),
     case('verify: upload own ID photo', ALLOW, 'create', 'verifications/u9',
-         'u9', new={'uid': 'u9', 'studentId': '2024999999', 'fullName': 'X',
-                    'program': 'BSIT', 'yearLevel': '1st Year',
-                    'image': 'aGVsbG8=', 'submittedAt': NOW_MS}),
+         'u9', email_verified=True, new=ID_PHOTO),
+    case('verify: ID photo needs a confirmed email', DENY, 'create',
+         'verifications/u9', 'u9', email_verified=False, new=ID_PHOTO),
     case('verify: mark self pending', ALLOW, 'update', 'students/u9', 'u9',
+         email_verified=True,
+         resource=student('u9', '2024999999', 'unsubmitted'),
+         new=student('u9', '2024999999', 'pending')),
+    case('verify: pending needs a confirmed email', DENY, 'update',
+         'students/u9', 'u9', email_verified=False,
          resource=student('u9', '2024999999', 'unsubmitted'),
          new=student('u9', '2024999999', 'pending')),
     case('verify: cannot jump to approved', DENY, 'update', 'students/u9',

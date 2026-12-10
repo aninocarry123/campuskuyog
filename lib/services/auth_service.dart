@@ -269,12 +269,40 @@ class AuthService {
     return info.data['email'] as String?;
   }
 
+  /// Whether this login's email address has been confirmed through the link
+  /// sent at registration. Reloads from Firebase so a link opened a moment
+  /// ago counts, and refreshes the sign-in token so the database rules see
+  /// the confirmation too.
+  Future<bool> refreshEmailVerified() async {
+    final user = _auth.currentUser;
+    if (user == null) return false;
+    await user.reload();
+    final fresh = _auth.currentUser;
+    if (fresh == null || !fresh.emailVerified) return false;
+    await fresh.getIdToken(true);
+    return true;
+  }
+
+  /// Sends the email confirmation link again.
+  Future<void> resendEmailVerification() async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Please log in again.');
+    await user.sendEmailVerification();
+  }
+
   /// Uploads the student ID photo (base64, compressed) for admin review and
-  /// marks the account as pending.
+  /// marks the account as pending. The email address must be confirmed
+  /// first (the database rules check this too).
   Future<void> submitVerification({
     required StudentModel student,
     required String base64Image,
   }) async {
+    if (!await refreshEmailVerified()) {
+      throw StateError(
+        'Confirm your email address first: open the link we sent to '
+        '${student.email}, then try again.',
+      );
+    }
     final batch = _db.batch();
     batch.set(_db.collection('verifications').doc(student.uid), {
       'uid': student.uid,

@@ -196,9 +196,11 @@ service cloud.firestore {
         && text(request.resource.data, 'email', 120)
         && text(request.resource.data, 'program', 120)
         && text(request.resource.data, 'phone', 20)
+        // Sending the ID for review needs a confirmed email address.
         && (!('validationStatus' in changed())
             || (resource.data.validationStatus in ['unsubmitted', 'rejected']
-                && request.resource.data.validationStatus == 'pending')));
+                && request.resource.data.validationStatus == 'pending'
+                && request.auth.token.email_verified == true)));
       allow delete: if isAdmin();
     }
 
@@ -218,6 +220,7 @@ service cloud.firestore {
     match /verifications/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
       allow create, update: if signedIn() && request.auth.uid == uid
+        && request.auth.token.email_verified == true
         && request.resource.data.uid == uid
         && request.resource.data.image is string
         && request.resource.data.image.size() < 1000000;

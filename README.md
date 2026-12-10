@@ -31,7 +31,7 @@ misuse.
 | # | Requirement | How CampusKuyog meets it |
 |---|---|---|
 | 1 | Sign in before protected functions | `AuthGate` shows only public screens when signed out; Firestore rules require `request.auth` |
-| 2 | Verify identity | Firebase Authentication (email + password); students must also pass admin ID verification before they can post or run errands |
+| 2 | Verify identity | Firebase Authentication (email + password); students must confirm their email through the emailed link before they can send their student ID, then pass admin ID verification before they can post or run errands (both checked in the app and in `firestore.rules`) |
 | 3 | Role-based access | `admins/{uid}` collection; `isAdmin()` checks throughout `firestore.rules`; separate admin and student shells |
 | 4 | No access to other users' accounts | Rules limit profile, photo, chat and errand reads/writes to the owner, the other party to the errand, and admins |
 | 5 | Change / reset credentials securely | Change password (asks for the current password first); reset link by email that gives the same reply whether or not the email exists |

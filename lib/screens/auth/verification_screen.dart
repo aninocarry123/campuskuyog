@@ -45,6 +45,55 @@ class _Body extends StatefulWidget {
 class _BodyState extends State<_Body> {
   String? _image;
   bool _loading = false;
+  bool _emailOk = AuthService.instance.currentUser?.emailVerified ?? false;
+  bool _checking = false;
+  bool _resending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Catch a link opened since the last sign-in without a button press.
+    if (!_emailOk) _checkEmail(quiet: true);
+  }
+
+  Future<void> _checkEmail({bool quiet = false}) async {
+    setState(() => _checking = true);
+    try {
+      final ok = await AuthService.instance.refreshEmailVerified();
+      if (!mounted) return;
+      setState(() => _emailOk = ok);
+      if (!quiet) {
+        showMsg(
+          context,
+          ok
+              ? 'Email confirmed. You can now upload your student ID.'
+              : 'Not confirmed yet. Open the link in the email, then tap '
+                    'this again.',
+        );
+      }
+    } catch (e) {
+      if (mounted && !quiet) showMsg(context, errText(e));
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _resend() async {
+    setState(() => _resending = true);
+    try {
+      await AuthService.instance.resendEmailVerification();
+      if (mounted) {
+        showMsg(
+          context,
+          'Link sent to ${widget.student.email}. Check your spam folder too.',
+        );
+      }
+    } catch (e) {
+      if (mounted) showMsg(context, errText(e));
+    } finally {
+      if (mounted) setState(() => _resending = false);
+    }
+  }
 
   Future<void> _pick(bool camera) async {
     try {
@@ -151,7 +200,49 @@ class _BodyState extends State<_Body> {
             ],
           ),
         ),
-        if (canSubmit) ...[
+        if (canSubmit && !_emailOk) ...[
+          const SectionLabel('Step 1: Confirm your email'),
+          CardBox(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(
+                  Icons.mark_email_unread_outlined,
+                  size: 40,
+                  color: AppColors.textMuted,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'We sent a confirmation link to ${s.email}. Open it, then '
+                  'come back and tap "I\'ve confirmed it". This makes sure '
+                  'the account belongs to you before USG/OSA checks your ID.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: AppColors.textMuted,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                CustomButton(
+                  label: 'I\'ve confirmed it',
+                  icon: Icons.check_circle_outline,
+                  isLoading: _checking,
+                  onPressed: _checkEmail,
+                ),
+                const SizedBox(height: 10),
+                CustomButton(
+                  label: 'Resend email',
+                  icon: Icons.refresh_rounded,
+                  outlined: true,
+                  isLoading: _resending,
+                  onPressed: _resend,
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (canSubmit && _emailOk) ...[
           const SectionLabel('Upload your student ID'),
           CardBox(
             padding: const EdgeInsets.all(18),
