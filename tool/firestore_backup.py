@@ -29,11 +29,13 @@ not delete documents created after the backup was taken.
 """
 import argparse
 import datetime
+import http.client
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,6 +56,12 @@ def read_token():
             return json.load(f)['tokens']['access_token']
     except (OSError, KeyError, ValueError):
         sys.exit('Not logged in. Run:  firebase login')
+
+
+def wait(attempt, why):
+    seconds = 2 ** attempt * 2  # 2, 4, 8, 16, 32
+    print(f'  {why}; retrying in {seconds} s…', flush=True)
+    time.sleep(seconds)
 
 
 def refresh_token():
@@ -80,22 +88,37 @@ class Client:
             self.token = read_token()
         self.retried = self.token == 'owner'
 
+    # A backup makes over a thousand requests; on a shaky connection one of
+    # them can drop. Retry dropped connections and server hiccups (429/5xx)
+    # instead of losing the whole run.
+    RETRIES = 5
+
     def call(self, method, url, body=None):
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(
-            url, data=data, method=method,
-            headers={'Authorization': 'Bearer ' + self.token,
-                     'Content-Type': 'application/json'})
-        try:
-            with urllib.request.urlopen(req) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as e:
-            if e.code == 401 and not self.retried and refresh_token():
-                self.retried = True
-                self.token = read_token()
-                return self.call(method, url, body)
-            detail = e.read().decode()[:500]
-            sys.exit(f'Firestore API error {e.code}: {detail}')
+        for attempt in range(self.RETRIES + 1):
+            req = urllib.request.Request(
+                url, data=data, method=method,
+                headers={'Authorization': 'Bearer ' + self.token,
+                         'Content-Type': 'application/json'})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return json.load(r)
+            except urllib.error.HTTPError as e:
+                if e.code == 401 and not self.retried and refresh_token():
+                    self.retried = True
+                    self.token = read_token()
+                    continue
+                if e.code in (429, 500, 502, 503, 504) and attempt < self.RETRIES:
+                    wait(attempt, f'server error {e.code}')
+                    continue
+                detail = e.read().decode()[:500]
+                sys.exit(f'Firestore API error {e.code}: {detail}')
+            except (urllib.error.URLError, http.client.HTTPException,
+                    ConnectionError, TimeoutError) as e:
+                if attempt == self.RETRIES:
+                    sys.exit(f'Network error after {self.RETRIES} retries: {e}. '
+                             'Check the internet connection and run the backup again.')
+                wait(attempt, f'network error ({type(e).__name__})')
 
     def path(self, name):
         """A document name for a URL: IDs may hold ':' (phone notification
